@@ -1,5 +1,4 @@
 import CloudKit
-import CryptoKit
 import Foundation
 import NotificationManagerDomain
 
@@ -84,48 +83,31 @@ public indirect enum LegacyCloudValue: Codable, Sendable, Equatable {
     }
 }
 
-extension RetainedReminderRepository {
-    public func legacyToken(account: String) -> Data? { archive.legacyTokens[account] }
+struct LegacyCloudBackup: Codable, Sendable {
+    let accountDigest: String
+    let revisions: [RetainedCloudRevision]
+    let records: [LegacyCloudRecord]
 
-    /// The page, raw recovery copies, decoded versions and token commit in one local write.
-    public func importLegacyPage(
-        records: [LegacyCloudRecord], deletedNames: [String], token: Data, account: String
-    ) throws {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
+    func candidates() throws -> [LegacyCandidate] {
+        let heads = try CurrentArchive.revisionHeads(revisions)
+        guard heads.values.allSatisfy({ !$0.isEmpty }) else {
+            throw RetainedStoreError.invalidRevision
         }
-        var next = archive
-        var imported: [RetainedCloudRevision] = []
-        var cache = next.legacyCurrent[account, default: [:]]
-        for record in records {
-            let data = try RetainedCoding.encode(record)
-            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            next.legacyRecords["\(account)/\(record.name)/\(digest)"] = data
-            cache[record.name] = data
-        }
-        for name in deletedNames {
-            if let data = cache[name],
-                let removed = try? JSONDecoder().decode(LegacyCloudRecord.self, from: data),
-                let id = removed.uuid,
-                removed.type == "CD_ReminderRecordV1" || removed.type == "CD_TagRecordV1"
-            {
-                let kind = removed.type == "CD_ReminderRecordV1" ? "reminder" : "tag"
-                let key = "\(kind)/\(id.uuidString)"
-                let previous = next.legacyHeads[account]?[key].flatMap(UUID.init(uuidString:))
-                let tombstone = RetainedCloudRevision(
-                    entityKey: key, parents: previous.map { [$0] } ?? [], payload: nil)
-                next.revisions[tombstone.id.uuidString] = tombstone
-                imported.append(tombstone)
-                next.legacyHeads[account, default: [:]][key] = tombstone.id.uuidString
-                next.legacyCommitted[account, default: [:]][tombstone.id.uuidString] =
-                    tombstone.fingerprint
+        let decoded = Array(heads.values.joined()) + (try decodeCoreDataRecords())
+        var result: [LegacyCandidate] = []
+        for record in decoded {
+            let value = try CurrentValue(legacy: record)
+            if !result.contains(where: {
+                $0.key == record.entityKey && CurrentValue.equivalent($0.value, value)
+            }) {
+                result.append(.init(id: record.id, key: record.entityKey, value: value))
             }
-            cache.removeValue(forKey: name)
         }
-        next.legacyCurrent[account] = cache
-        let values = try cache.values.map {
-            try JSONDecoder().decode(LegacyCloudRecord.self, from: $0)
-        }
+        return result
+    }
+
+    private func decodeCoreDataRecords() throws -> [RetainedCloudRevision] {
+        let values = records
         let byName = Dictionary(uniqueKeysWithValues: values.map { ($0.name, $0) })
         var associations: [UUID: Set<UUID>] = [:]
         for relationship in values where relationship.type == "CDMR" {
@@ -141,8 +123,12 @@ extension RetainedReminderRepository {
                 associations[reminderID, default: []].insert(tagID)
             }
         }
+        var result: [RetainedCloudRevision] = []
         for record in values {
-            guard let id = record.uuid else { continue }
+            guard record.type == "CD_TagRecordV1" || record.type == "CD_ReminderRecordV1" else {
+                continue
+            }
+            guard let id = record.uuid else { throw RetainedStoreError.invalidRevision }
             let key: String
             let payload: Data
             if record.type == "CD_TagRecordV1" {
@@ -151,7 +137,7 @@ extension RetainedReminderRepository {
                     let version = record.string("normalizationVersion"),
                     let created = record.date("createdAt"),
                     let updated = record.date("updatedAt")
-                else { continue }  // Raw records remain available for future schema decoders.
+                else { throw RetainedStoreError.invalidRevision }
                 key = "tag/\(id.uuidString)"
                 payload = try RetainedCoding.encode(
                     RetainedTagValue(
@@ -165,7 +151,7 @@ extension RetainedReminderRepository {
                     let schedule = record.bytes("scheduleData"),
                     let created = record.date("createdAt"), let updated = record.date("updatedAt"),
                     case .number(let enabled) = record.field("enabled")
-                else { continue }
+                else { throw RetainedStoreError.invalidRevision }
                 key = "reminder/\(id.uuidString)"
                 payload = try RetainedCoding.encode(
                     RetainedReminderValue(
@@ -180,25 +166,8 @@ extension RetainedReminderRepository {
             } else {
                 continue
             }
-            let previousID = next.legacyHeads[account]?[key]
-            if let previousID, next.revisions[previousID]?.payload == payload { continue }
-            let revision = RetainedCloudRevision(
-                entityKey: key,
-                parents: previousID.flatMap(UUID.init(uuidString:)).map { [$0] } ?? [],
-                payload: payload
-            )
-            next.revisions[revision.id.uuidString] = revision
-            imported.append(revision)
-            next.legacyHeads[account, default: [:]][key] = revision.id.uuidString
-            // Legacy cloud data is committed, but the immutable V1 copy must also be sent.
-            next.legacyCommitted[account, default: [:]][revision.id.uuidString] =
-                revision.fingerprint
+            result.append(.init(entityKey: key, payload: payload))
         }
-        next.legacyTokens[account] = token
-        try commit(next)
-        for revision in imported {
-            sessionAcknowledgments[account, default: [:]][revision.id.uuidString] =
-                revision.fingerprint
-        }
+        return result
     }
 }

@@ -9,8 +9,21 @@ import UserNotifications
 
 @Suite("Offline local persistence acceptance")
 struct OfflinePersistenceTests {
-    @Test func localCRUDAndSchedulingRequireNoNetworkContract() async throws {
-        let result = try await OfflineAcceptanceHarness().exerciseLocalStore()
+    @Test(arguments: [false, true])
+    func localCRUDAndSchedulingRequireNoNetworkContract(retained: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let repository: any ReminderRepository
+        if retained {
+            let local = try RetainedReminderRepository(
+                url: directory.appendingPathComponent("current.json"))
+            try await local.setSyncEnabled(false)
+            repository = local
+        } else {
+            repository = try SwiftDataReminderRepository.inMemory()
+        }
+        let result = try await OfflineAcceptanceHarness().exerciseLocalStore(repository: repository)
 
         #expect(result.createdID == result.draftID)
         #expect(result.snapshotID == result.draftID)
@@ -42,10 +55,9 @@ private struct OfflineAcceptanceHarness {
     private let reminderID = UUID(uuidString: "123e4567-e89b-12d3-a456-426614174000")!
     private let evaluationNow = offlineDate("2039-12-01T00:00:00Z")
 
-    func exerciseLocalStore() async throws -> OfflineAcceptanceResult {
-        // This boundary intentionally controls only a local SwiftData store. It makes no claim
-        // that a test can force CloudKit or network state.
-        let repository = try SwiftDataReminderRepository.inMemory()
+    func exerciseLocalStore(repository: any ReminderRepository) async throws
+        -> OfflineAcceptanceResult
+    {
         let preference = OfflinePreferenceStore(enabled: true)
         let reconcileTrace = OfflineReconcileTrace()
         let cleanupTrace = OfflineCleanupTrace()

@@ -360,12 +360,16 @@ final class AppEnvironment {
     private static func makeRetainedPersistence(
         container: ModelContainer
     ) throws -> (RetainedReminderRepository, RetainedCloudSyncService) {
-        let legacy = try RetainedLegacySnapshot(container: container)
         guard let storeURL = container.configurations.first?.url else {
             throw PersistenceError.storeFailure
         }
+        let currentURL = storeURL.appendingPathExtension("current-v2.json")
+        let legacy =
+            FileManager.default.fileExists(atPath: currentURL.path)
+            ? nil : try RetainedLegacySnapshot(container: container)
         let repository = try RetainedReminderRepository.open(
-            url: storeURL.appendingPathExtension("retained-v1.json"), legacy: legacy
+            url: currentURL, legacy: legacy,
+            previousURL: storeURL.appendingPathExtension("retained-v1.json")
         )
         #if DEBUG
             let cloudEnvironment = "development"
