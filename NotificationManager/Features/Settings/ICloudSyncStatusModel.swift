@@ -87,7 +87,10 @@ final class ICloudSyncStatusModel {
     private(set) var accountAvailability: ICloudAccountAvailability
     private(set) var isSyncEnabled = true
     private(set) var retainedPhase: RetainedSyncPhase?
-    private(set) var recoveryCopies: [RetainedCloudRevision] = []
+    private(set) var comparisons: [SyncComparison] = []
+    var reviewDeferred = false
+    private(set) var reviewFailed = false
+    private(set) var confirmingComparison = false
     private(set) var actionFailed = false
     @ObservationIgnored private let repository: RetainedReminderRepository?
     @ObservationIgnored private let cloudService: RetainedCloudSyncService?
@@ -176,6 +179,7 @@ final class ICloudSyncStatusModel {
     func setSyncEnabled(_ enabled: Bool) async {
         do {
             actionFailed = false
+            reviewDeferred = false
             if let cloudService {
                 try await cloudService.setEnabled(enabled)
             } else if let repository {
@@ -199,12 +203,34 @@ final class ICloudSyncStatusModel {
         await refreshRetainedStatus()
     }
 
-    func restore(_ revision: RetainedCloudRevision) async {
+    func select(_ side: SyncChoice, field: SyncField, in comparison: SyncComparison) async {
         do {
-            actionFailed = false
-            try await repository?.restoreRevision(revision.id)
-        } catch { actionFailed = true }
+            reviewFailed = false
+            try await repository?.select(side, field: field, comparisonID: comparison.id)
+        } catch { reviewFailed = true }
         await refreshRetainedStatus()
+    }
+
+    func confirm(_ comparison: SyncComparison) async {
+        guard !confirmingComparison else { return }
+        confirmingComparison = true
+        defer { confirmingComparison = false }
+        do {
+            reviewFailed = false
+            if let cloudService {
+                try await cloudService.confirm(comparison, choices: comparison.choices)
+            } else {
+                #if DEBUG
+                    try await repository?.confirmComparisonFixture(comparison)
+                #endif
+            }
+        } catch { reviewFailed = true }
+        await refreshRetainedStatus()
+    }
+
+    func reopenReview() {
+        reviewFailed = false
+        reviewDeferred = false
     }
 
     private func refreshRetainedStatus() async {
@@ -212,12 +238,12 @@ final class ICloudSyncStatusModel {
         let status = await repository.status()
         isSyncEnabled = status.isEnabled
         retainedPhase = status.phase
-        recoveryCopies = await repository.recoveryRevisions()
+        comparisons = await repository.comparisons()
         switch status.phase {
         case .off, .unavailable, .confirmationRequired: syncActivity = .notObserved
         case .checking: syncActivity = .inProgress
         case .failed: syncActivity = .failed
-        case .syncing: syncActivity = status.pendingRevisionCount == 0 ? .succeeded : .inProgress
+        case .syncing: syncActivity = status.pendingCount == 0 ? .succeeded : .inProgress
         }
     }
 

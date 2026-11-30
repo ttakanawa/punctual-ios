@@ -13,9 +13,12 @@ struct NotificationManagerApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-ui-testing") {
                     let scenario = Self.uiScenario
-                    if ["settings", "icloud-status", "data-unavailable", "notification-unavailable"]
-                        .contains(scenario)
-                    {
+                    if scenario == "icloud-comparison" {
+                        ICloudComparisonFixtureRoot()
+                    } else if [
+                        "settings", "icloud-status", "data-unavailable", "notification-unavailable"
+                    ]
+                    .contains(scenario) {
                         Task15UITestFixtureRoot(scenario: scenario)
                     } else {
                         Task14UITestFixtureRoot()
@@ -82,6 +85,7 @@ private struct ReadyAppRoot: View {
     var body: some View {
         content
             .modifier(ICloudAccountConfirmation(model: environment.router.iCloudSyncStatusModel))
+            .modifier(ICloudComparisonPresentation(model: environment.router.iCloudSyncStatusModel))
             .task { await environment.start() }
             .onChange(of: scenePhase) { _, phase in
                 Task {

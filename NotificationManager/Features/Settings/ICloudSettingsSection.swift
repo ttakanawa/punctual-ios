@@ -51,20 +51,13 @@ struct ICloudSettingsSection: View {
             } label: {
                 Text(LocalizedStringResource("settings.icloud.retry", table: "Settings"))
             }
-            if !model.recoveryCopies.isEmpty {
-                NavigationLink {
-                    List(model.recoveryCopies) { revision in
-                        NavigationLink {
-                            ICloudRecoveryCopyView(model: model, revision: revision)
-                        } label: {
-                            Text(verbatim: revision.entityKey)
-                        }
-                    }
-                    .navigationTitle(
-                        LocalizedStringResource("settings.icloud.recovery", table: "Settings"))
+            if !model.comparisons.isEmpty {
+                Button {
+                    model.reopenReview()
                 } label: {
-                    Text(LocalizedStringResource("settings.icloud.recovery", table: "Settings"))
+                    Text(LocalizedStringResource("settings.icloud.review.open", table: "Settings"))
                 }
+                .accessibilityIdentifier("settings.icloud.review.open")
             }
             if model.actionFailed {
                 Text(LocalizedStringResource("settings.icloud.save-failed", table: "Settings"))
@@ -81,41 +74,10 @@ struct ICloudSettingsSection: View {
     }
 }
 
-private struct ICloudRecoveryCopyView: View {
-    @Bindable var model: ICloudSyncStatusModel
-    let revision: RetainedCloudRevision
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        List {
-            if let payload = revision.payload {
-                Text(
-                    verbatim: String(data: payload, encoding: .utf8)
-                        ?? payload.base64EncodedString()
-                )
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-            } else {
-                Text(LocalizedStringResource("settings.icloud.deleted-version", table: "Settings"))
-            }
-            Button {
-                Task {
-                    await model.restore(revision)
-                    if !model.actionFailed { dismiss() }
-                }
-            } label: {
-                Text(LocalizedStringResource("settings.icloud.restore-version", table: "Settings"))
-            }
-        }
-        .navigationTitle(LocalizedStringResource("settings.icloud.recovery", table: "Settings"))
-    }
-}
-
 struct ICloudAccountConfirmation: ViewModifier {
     let model: ICloudSyncStatusModel?
 
     func body(content: Content) -> some View {
-        let confirmationRequired = model?.retainedPhase == .confirmationRequired
         content.alert(
             Text(LocalizedStringResource("settings.icloud.confirm.title", table: "Settings")),
             isPresented: Binding(

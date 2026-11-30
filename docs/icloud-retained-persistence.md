@@ -1,179 +1,113 @@
-# Retained iCloud persistence
+# iCloud current-value sync
 
-## Storage and migration
+## Local storage and account isolation
 
-[RetainedReminderRepository](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/RetainedReminderRepository.swift#L7)
-is the application source of truth. Its atomic local archive lives beside the
-existing SwiftData store, with the suffix `.retained-v1.json`. The archive is
-ordinary application support data, independent of the account-bound mirror. It
-contains immutable versions, causal parent IDs, raw payload bytes, account-scoped
-receipts, the device preference, and account-scoped engine/import cursors.
+[RetainedReminderRepository](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/RetainedReminderRepository.swift#L5)
+stores one current value or deletion marker per stable ID in the account-independent
+`.current-v2.json` archive beside the SwiftData store. Each write prepares and
+syncs a temporary file before an atomic replacement. A shared actor serializes
+writes across app scenes. The reminder list, notification scheduler and Widget
+project from the durable local values while sync is off, unavailable or waiting
+for a decision. Options selected in a comparison are saved separately from
+reminder values.
 
-[ModelContainerFactory](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/SwiftData/ModelContainerFactory.swift#L4)
-opens the existing version-1 SQLite store with CloudKit disabled. No automatic
-mirror is created before account verification. The first archive creation copies
-all existing reminders and tags, retaining their UUIDs, relationships, and exact
-schedule bytes. Unsupported and corrupt schedules are copied without encoding a
-replacement. Duplicate legacy UUIDs become separate recovery versions. The
-original SQLite store and its CloudKit records are retained; there is no store,
-zone, or production-record purge. A corrupt or unsupported archive stops startup
-with the existing data-unavailable recovery UI instead of creating an empty file.
-Production scenes use a shared repository actor to serialize local writes.
+The switch is a device preference. If the account origin is unknown or the
+currently signed-in account differs from the approved one, the app asks before
+comparison. Declining leaves the switch off. Sync state is scoped to the
+container, build environment and CloudKit user record. A sign-out, account
+change or disabled sync invalidates work already in flight.
 
-A read-only [legacy importer](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/LegacyCloudRecord.swift#L5)
-also reads the existing Core Data CloudKit zone after account approval. It maps
-reminder/tag records and many-to-many CDMR relationships, copies encrypted values
-and asset contents, and retains opaque record recovery copies. Each fetched page
-and its cursor save together. Legacy deletions become causal tombstones;
-concurrent local values remain recoverable. An expired cursor triggers one fresh
-fetch without erasing retained data.
+## Comparison and write protocol
 
-Compatibility is deliberately one-way: upgraded devices read existing legacy
-records, including later legacy edits, but write new immutable records in the
-separate `PunctualRetainedV1` zone. Old app versions cannot read new changes.
-The iCloud settings explanation states this. Upgrade all devices before relying
-on cross-device editing; do not operate old and upgraded versions as equivalent
-writers. Unsupported legacy record shapes remain in the raw recovery archive
-until a decoder supports them. Missing records alone never erase retained data.
-Data already purged before this upgrade cannot be reconstructed from an absent
-local store; it can only be recovered if still available in the original cloud
-account or another backup.
+[RetainedCloudSyncService](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/RetainedCloudSyncService.swift#L6)
+reads every page of the private zone before replacing the comparison snapshot.
+Launch, foreground, local edits, reachability recovery, Retry and CloudKit
+zone notifications trigger a pass. Each pass starts with a fresh zone snapshot.
+This keeps absence handling simple at the cost of rereading the current records.
 
-## Account and conflict behavior
+On first sync or after turning sync back on, each differing reminder gets its
+own comparison. Pick the local or iCloud value for each differing field and
+confirm once. One-sided records are separate from explicit deletion markers.
+Selecting a missing side skips that pair while retaining any existing local
+copy. Selecting a deletion requires an explicit deletion confirmation. A
+missing formerly agreed record or lost zone requires review before republishing.
+The comparison persists choices against both versions and checks the latest
+local generation, CloudKit change tag and account at confirmation.
 
-The in-app switch is a per-device preference in the local archive, absent from
-cloud payloads. An unspecified preference requests sync, but grants no permission
-to publish unidentified local data. Signed-out/restricted states retain all data
-and permit publication after a local save. Offline or indeterminate identity does
-not imply a different account and does not permit cloud-mode publication.
+Valid schedules split into editable fields. Mixed schedules pass the schedule
+codec and aggregate validator before commit. Opaque schedules and display
+customization are selected as complete byte values. Tag assignments are scoped
+to the reminder. Shared tag records and global display settings have their own
+comparisons, and a shared tag with live references cannot be deleted.
 
-Container ID, build environment and the real container user-record name scope
-receipts and engine state. Archived receipts alone do not open the gate after
-process restart: visible heads are re-read from the current signed CloudKit
-database and their exact payloads verified. A positively missing saved record
-invalidates cached receipts and queues retained versions again. This also avoids
-trusting a receipt from a differently signed CloudKit environment. Launch/resume,
-account notifications, network recovery, local edits, manual retry, and CloudKit notifications invoke a verified sync pass.
-The [sync service](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/RetainedCloudSyncService.swift#L5)
-uses manual CKSyncEngine scheduling. It never enables automatic resumption into a
-new account. The account is checked before engine creation and immediately before
-supplying or acknowledging records. Account changes invalidate the active engine
-and gate; late events from an older engine cannot acknowledge the current account.
+During established sync, one-sided edits relative to a known agreement can
+sync automatically. Concurrent edits and delete-versus-edit conflicts require
+review. Confirming a reminder commits the local value and, when needed, a
+durable upload intent together. [The reconciliation code](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/CurrentSyncRepository.swift#L17)
+tracks each intent's local generation and expected server tag. If an operation
+is retried after its server write succeeded, the next fetch recognizes that
+value. A changed server tag causes a new comparison. An acknowledgment advances
+the baseline for its upload and leaves later local edits intact.
 
-If retained values have no verified origin, or the current account differs from
-the last approved account, the root app presents a confirmation after launch or
-resume. The explanation covers reminders, tags, display preferences, and recovery
-versions. Acceptance authorizes their merge/publication into that account.
-Refusal durably sets the app switch OFF, including after relaunch and resume.
-Enabling it again explicitly restarts verification. Unknown identity never clears
-the stored approved account. A fresh empty installation needs no data-transfer
-confirmation.
+## CloudKit schema
 
-Each reminder, tag, and global customization has an immutable revision DAG.
-Edits record observed parents; concurrent branches remain distinct. A deterministic
-UUID ordering chooses a visible head, independent of device wall clocks. Every
-superseded differing value stays in the recovery archive. Settings exposes these
-versions, including deletion markers and opaque payload bytes. Selecting a
-recovery version creates a new causal version and keeps previous copies. This is
-whole-value conflict recovery, not automatic field-by-field reconciliation.
+Use a private custom zone named `PunctualCurrentV1` with one record type of the
+same name. Record names are `reminder/<UUID>`, `tag/<UUID>` and
+`customization/global`. The same record ID is used for edits, deletion and
+explicit revival. Updates use the fetched system fields with the conditional
+save policy. The private zone change feed needs no custom indexes.
+[Conditional save policy](https://developer.apple.com/documentation/cloudkit/ckmodifyrecordsoperation/recordsavepolicy/ifserverrecordunchanged)
 
-## Application integration
+| Fields | Encrypted CloudKit type | Records |
+| ------ | ----------------------- | ------- |
+| `deleted` | Int(64), 0 or 1 | All |
+| `title`, `notes`, `url` | String | Reminder. Notes and URL are optional. |
+| `enabled` | Int(64), 0 or 1 | Reminder |
+| `schedule` | Bytes | Reminder schedule data |
+| `tags` | String List | Reminder. Omitted when empty. |
+| `display` | Bytes | Reminder override or global display data |
+| `tagName`, `tagNormalized`, `tagNormalization` | String | Tag |
+| `created`, `updated` | Date/Time | Reminder and tag |
 
-The Sendable [ReminderCloudCommitChecking](../Packages/NotificationManagerCore/Sources/NotificationManagerApplication/Ports/ReminderCloudCommitChecking.swift#L6)
-port provides asynchronous `canPublish(_:)` and `changes()`. The production
-repository implements it directly. The gate compares the complete current
-snapshot, the current immutable revision fingerprint and the verified account.
-It also requires selected tag/global-setting revisions to be committed. Identical
-device timestamps are not receipts. Acknowledging an older revision cannot release
-a newer edit. The stream yields initially and when durable values, receipts or
-policy change; consumers should re-read the latest desired state on every signal.
+A tombstone carries only `deleted`. CloudKit stores the change tag and record
+identity as system fields. [Encrypted record fields](https://developer.apple.com/documentation/cloudkit/ckrecord/encryptedvalues)
 
-Sync OFF or a positively known signed-out/restricted system state permits the
-exact durable local snapshot. Cloud mode requires a matching immutable-record
-save result or a verified cloud import. A Core Data export-success notification
-never opens this gate. Cloud imports temporarily close the gate until the complete
-fetch finishes, avoiding publication from a partially imported causal graph.
-API outbox intents, job IDs, revision counters and activity tokens remain local to
-the coordinating integration and never enter cloud payloads.
+## Read-only compatibility
 
-[DisplayCustomizationRepository](../Packages/NotificationManagerCore/Sources/NotificationManagerApplication/Ports/ReminderCloudCommitChecking.swift#L11)
-reads/writes opaque global data and per-reminder overrides. The domain shapes are
-[DisplayCustomization](../Packages/NotificationManagerCore/Sources/NotificationManagerDomain/Customization/DisplayCustomization.swift#L13)
-and [DisplayTemplate](../Packages/NotificationManagerCore/Sources/NotificationManagerDomain/Customization/DisplayCustomization.swift#L3).
-Version 1 supplies optional notification and Live Activity title/body templates.
-A nil reminder surface inherits the global surface; a nil global surface inherits
-the built-in appearance. Rendering and purchase checks belong to the app
-integration. Unsupported/corrupt customization bytes remain intact on metadata
-edits, imports and restart. Editors must inspect raw data before offering a
-supported editor: a non-nil opaque payload that does not decode must not be treated
-as an empty setting. Purchase entitlements are not part of this data model.
+The old SQLite store still opens with its automatic CloudKit mirror disabled.
+First launch creates the new local archive from the retained V1 archive when
+present, or from SQLite when V1 has never copied it. The visible V1 heads
+preserve the reminders already shown on the device. Unresolved alternate
+heads are kept as comparison candidates. The original SQLite and V1 files are
+preserved. An unreadable archive fails through the existing recovery screen.
 
-## Deployment and recovery
+After account approval, one complete read captures the old
+`PunctualRetainedV1` and Core Data zones for that account. The
+[legacy decoder](../Packages/NotificationManagerCore/Sources/NotificationManagerPersistence/RetainedCloud/LegacyCloudRecord.swift#L86)
+backs up the records, encrypted fields, asset bytes and CDMR relationships
+beside the current archive before decoding candidates. The account checkpoint
+is written with the candidates. A restart continues the review from that
+checkpoint. Legacy revisions and Core Data records are read-only migration
+inputs through item 33. Upgrade all writers before relying on the new sync
+protocol. Older clients continue to write to the older zones.
+[Core Data CloudKit representation](https://developer.apple.com/documentation/coredata/reading-cloudkit-records-for-core-data)
 
-Before a production rollout, create/promote the additive `PunctualRevisionV1`
-record type and its encrypted Bytes `payload` field in the existing container's
-development schema, then deploy that additive schema to production using CloudKit
-Console. Leave existing Core Data types and zones intact. A development build
-with a dedicated test account can create the additive schema when it first sends
-a revision. No schema-initialization or production mutation was performed by the
-automated tests for this change. Until the schema is deployed, cloud writes fail
-visibly and the cloud-mode gate remains closed; local values remain available.
+## Validation before deployment
 
-Back up the original SQLite store (including WAL/SHM while closed) and the retained
-archive before any manual recovery. Do not replace a corrupt archive with an
-empty one or reopen the old store with automatic mirroring. Recovery history and
-old-account receipts deliberately remain on the device. New-account consent
-includes historical/recovery values, not only the visible head. Normal reminder
-and tag deletion uses tombstone revisions; no cloud-data-deletion, storage-size,
-remote-device-disable, or server-login feature is present.
+With an approved Development container and two dedicated test devices, verify
+the encrypted field types, including the tag list, against the CloudKit schema.
+Compare retained V1 and SQLite IDs, tag links, deletion markers and opaque
+bytes against the backed-up legacy records and the new local store. Verify
+that a restart preserves a partially reviewed queue and that two devices can
+exchange new and edited reminders. Repeat with simultaneous edits, delayed
+acknowledgments, an interrupted paginated fetch, sign-out and a deleted zone.
+Observe the conditional write failure and subsequent comparison during the
+simultaneous-edit case. Check notification delivery and Widget content with
+sync off and after confirmation.
 
-The archive and cloud history currently retain all revisions, without compaction
-or garbage collection. Writes encode the archive atomically; archive size therefore
-affects save cost. The production app has one writer process and shares its actor
-across scenes. Widget extensions consume their existing separate snapshot file.
-
-## Validation and remaining checks
-
-Automated fixture coverage includes signed-out and disabled persistence, OFF
-across restart, unknown identities, refusal, account-scoped receipts, late
-acknowledgments with equal timestamps, imported-commit gating, future/corrupt raw
-payload preservation, UUID/tag migration, encrypted legacy values/assets and CDMR
-relationships, causal deletion conflicts, restore copies, failed local saves,
-corrupt-archive refusal, shared-scene serialization and restart receipt
-revalidation. No test changes the real Apple Account, removes CloudKit data, or requires production credentials.
-
-Validation on 2026-11-15: the full CI check passed, including strict Swift
-format/SwiftLint (zero violations), all 336 English/Japanese localization keys,
-localization fixtures, distribution checks/mutation fixtures, Xcode Cloud hook
-fixtures and all 382 core package tests (including 18 retained-persistence cases).
-ShellCheck passed for both changed distribution scripts. Debug and Release iOS
-Simulator builds passed, and all Xcode test targets built successfully.
-
-Xcode unit/integration execution failed before any tests launched: CoreSimulator
-reported “Timed out waiting for remote invocation callback; the server may have
-crashed.” A separate simulator boot attempt failed with the same timeout. These
-are failed execution checks, not passing test runs; the two new settings-model
-cases are compiled but have not executed. UI screenshots are unavailable for the
-same reason.
-
-Real-device OS permission transitions, Apple Account sign-out/switch while saves
-are in flight, two-device merging, production schema deployment and mixed-version
-legacy interoperability remain unverified until run with dedicated test accounts.
-Manual scheduling depends on app execution: launch/resume, local mutation,
-reachability changes, manual retry and permitted CloudKit background notifications
-are sync opportunities, not a guarantee of immediate background delivery.
-
-## Official references
-
-- [Apple: Sync to iCloud with CKSyncEngine](https://developer.apple.com/videos/play/wwdc2023/10188/)
-  describes per-record save results, conflict handling and account changes.
-- [Apple: CKSyncEngine configuration](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5/configuration)
-  documents manual scheduling and serialized engine state.
-- [Apple: Reading CloudKit Records for Core Data](https://developer.apple.com/documentation/coredata/reading-cloudkit-records-for-core-data)
-  specifies the legacy attribute, asset and CDMR relationship representation.
-- [Apple: cancelOperations](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5/canceloperations())
-  notes that in-flight work can complete after cancellation; generation/account
-  checks remain necessary.
-- [Apple: CloudKit container environments](https://developer.apple.com/documentation/cloudkit/ckcontainer)
-  explains that the signed entitlement selects development versus production;
-  cached local receipts therefore require validation against the current database.
+The automated tests use fixture stores and simulated CloudKit results. The
+simulator UI fixture does not access a CloudKit account. Actual Development
+migration, record encoding on the server, background delivery and two-device
+convergence require the separate verification above. This work leaves CloudKit
+Console, Production schema and TestFlight untouched. Verify backups and device
+migration before item 33 removes any old type.

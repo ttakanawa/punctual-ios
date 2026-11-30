@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import NotificationManagerDomain
 import SwiftData
@@ -6,13 +5,14 @@ import SwiftData
 public enum RetainedStoreError: Error, Sendable, Equatable {
     case unsupportedArchive(Int)
     case invalidRevision
-    case immutableRevisionCollision
     case confirmationRequired
     case staleAccount
+    case staleComparison
+    case tagInUse
 }
 
-/// Immutable versions form a causal DAG. No device wall clock participates in conflict selection.
-public struct RetainedCloudRevision: Codable, Sendable, Equatable, Identifiable {
+/// Read compatibility for the retired V1 local and CloudKit archive.
+struct RetainedCloudRevision: Codable, Sendable, Equatable, Identifiable {
     public let schemaVersion: Int
     public let id: UUID
     public let entityKey: String
@@ -27,11 +27,6 @@ public struct RetainedCloudRevision: Codable, Sendable, Equatable, Identifiable 
         self.payload = payload
     }
 
-    public func encoded() throws -> Data { try RetainedCoding.encode(self) }
-    public var fingerprint: String {
-        // Encoding this closed value type cannot fail (no floating point or custom encoders).
-        SHA256.hash(data: (try? encoded()) ?? Data()).map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 public struct RetainedReminderValue: Codable, Sendable, Equatable {
@@ -99,7 +94,7 @@ struct RetainedTagValue: Codable, Sendable, Equatable {
 }
 
 public struct RetainedLegacySnapshot: Sendable {
-    public let revisions: [RetainedCloudRevision]
+    let revisions: [RetainedCloudRevision]
 
     /// Read raw values before ever attaching an account-bound CloudKit mirror.
     @MainActor
@@ -135,8 +130,7 @@ public enum RetainedSyncPhase: String, Codable, Sendable {
 public struct RetainedSyncStatus: Sendable, Equatable {
     public let isEnabled: Bool
     public let phase: RetainedSyncPhase
-    public let recoveryCopyCount: Int
-    public let pendingRevisionCount: Int
+    public let pendingCount: Int
 }
 
 enum RetainedSyncPreference: String, Codable, Sendable {

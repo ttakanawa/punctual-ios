@@ -1,5 +1,7 @@
 import Foundation
+import NotificationManagerApplication
 import NotificationManagerDomain
+import NotificationManagerPersistence
 import Testing
 
 @testable import NotificationManager
@@ -45,6 +47,47 @@ struct WidgetSnapshotProjectorTests {
                     reminderIDs: [reminder.id],
                     fireDates: [fireDate]
                 ))
+    }
+
+    @MainActor
+    @Test func syncOffPublishesRetainedReminderToListAndWidget() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("current.json")
+        let repository = try RetainedReminderRepository(url: url)
+        try await repository.setSyncEnabled(false)
+        let expected = makeProjectorReminder(
+            id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            title: "Offline Widget event", schedule: futureOneShotSchedule()
+        )
+        let value = RetainedReminderValue(expected)
+        let data = try SchedulePayloadCodec().encodeCurrent(futureOneShotSchedule()).data
+        _ = try await repository.save(
+            EncodedReminderMutation(
+                id: value.id, title: value.title, notes: value.notes, urlString: value.urlString,
+                enabled: value.enabled, tagIDs: Set(value.tagIDs),
+                createdAt: value.createdAt, updatedAt: value.updatedAt,
+                command: .create(scheduleData: data)
+            ))
+        let reopened = try RetainedReminderRepository(url: url)
+        let snapshot = try await reopened.fetchCompleteSnapshot()
+        let fireDate = widgetProjectorDate("2040-09-01T10:00:00Z")
+        let deviceState = try makePublishableProjectorDeviceState(
+            reminderID: value.id, fireDate: fireDate)
+        let recorder = AppEnvironmentWidgetPublicationRecorder()
+        let environment = AppEnvironment(widgetSnapshotPublication: { snapshot, generation in
+            await recorder.record(
+                AppEnvironmentWidgetPublication(
+                    generation: generation, reminderIDs: snapshot.events.map(\.reminderID),
+                    fireDates: snapshot.events.map(\.fireDate)
+                ))
+        })
+        environment.publish(snapshot, deviceState: deviceState)
+        #expect(environment.listModel.items.map(\.id) == [value.id])
+        let publication = try await recorder.next()
+        #expect(publication.reminderIDs == [value.id])
+        #expect(publication.fireDates == [fireDate])
     }
 
     @MainActor

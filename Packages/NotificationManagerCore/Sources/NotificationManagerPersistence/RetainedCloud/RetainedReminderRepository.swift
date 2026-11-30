@@ -2,62 +2,60 @@ import Foundation
 import NotificationManagerApplication
 import NotificationManagerDomain
 
-/// The account-independent archive is authoritative. CloudKit only carries immutable copies.
-public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommitChecking,
+/// The account-independent archive is authoritative for notifications and widgets.
+public actor RetainedReminderRepository: ReminderRepository,
     DisplayCustomizationRepository
 {
-    private let url: URL
-    var archive: RetainedArchive
+    let url: URL
+    var archive: CurrentArchive
     var currentAccount: String?
     private var proposedAccount: String?
     var phase: RetainedSyncPhase = .checking
-    private var systemLocalOnly = false
-    var sessionAcknowledgments: [String: [String: String]] = [:]
-    private var cloudImportSessions: Set<UUID> = []
+    var hasFreshCloud = false
+    private(set) var localChangeStamp = UUID()
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    /// Production callers share one actor for a store, including multiple app scenes.
-    public static func open(url: URL, legacy: RetainedLegacySnapshot? = nil) throws
-        -> RetainedReminderRepository
-    {
-        try RetainedRepositoryRegistry.shared.open(url: url, legacy: legacy)
+    public static func open(
+        url: URL, legacy: RetainedLegacySnapshot? = nil, previousURL: URL? = nil
+    ) throws -> RetainedReminderRepository {
+        try RetainedRepositoryRegistry.shared.open(
+            url: url, legacy: legacy, previousURL: previousURL)
     }
 
-    public init(url: URL, legacy: RetainedLegacySnapshot? = nil) throws {
+    public init(
+        url: URL, legacy: RetainedLegacySnapshot? = nil, previousURL: URL? = nil
+    ) throws {
         self.url = url
-        if FileManager.default.fileExists(atPath: url.path) {
-            archive = try JSONDecoder().decode(RetainedArchive.self, from: Data(contentsOf: url))
-            guard archive.schemaVersion == 1 else {
-                throw RetainedStoreError.unsupportedArchive(archive.schemaVersion)
-            }
+        let files = FileManager.default
+        let decoder = JSONDecoder()
+        if files.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            let version = try decoder.decode(ArchiveVersion.self, from: data).schemaVersion
+            guard version == 2 else { throw RetainedStoreError.unsupportedArchive(version) }
+            archive = try decoder.decode(CurrentArchive.self, from: data)
         } else {
-            archive = RetainedArchive()
-        }
-        if !archive.legacyImported, let legacy {
-            for revision in legacy.revisions {
-                archive.revisions[revision.id.uuidString] = revision
+            var previous: RetainedArchive?
+            if let previousURL, files.fileExists(atPath: previousURL.path) {
+                let data = try Data(contentsOf: previousURL)
+                let version = try decoder.decode(ArchiveVersion.self, from: data).schemaVersion
+                guard version == 1 else { throw RetainedStoreError.unsupportedArchive(version) }
+                previous = try decoder.decode(RetainedArchive.self, from: data)
             }
-            archive.legacyImported = true
+            archive = try CurrentArchive.migrate(previous, sqlite: legacy)
+            try Self.write(archive, to: url)
         }
         if archive.syncPreference == .off { phase = .off }
-        try Self.write(archive, to: url)
     }
+
+    private struct ArchiveVersion: Decodable { let schemaVersion: Int }
 
     public func fetchCompleteSnapshot() throws -> CompleteReminderSnapshot {
         CompleteReminderSnapshot(
-            reminders: activeRevisions(prefix: "reminder/").compactMap { revision in
-                revision.payload.flatMap {
-                    try? JSONDecoder().decode(RetainedReminderValue.self, from: $0)
-                }?.snapshot()
-            }.sorted {
+            reminders: archive.values.values.compactMap { $0.value.reminder?.snapshot() }.sorted {
                 $0.createdAt == $1.createdAt
                     ? $0.id.uuidString < $1.id.uuidString : $0.createdAt < $1.createdAt
             },
-            tags: activeRevisions(prefix: "tag/").compactMap { revision in
-                revision.payload.flatMap {
-                    try? JSONDecoder().decode(RetainedTagValue.self, from: $0)
-                }?.snapshot()
-            }.sorted {
+            tags: archive.values.values.compactMap { $0.value.tag?.snapshot() }.sorted {
                 $0.createdAt == $1.createdAt
                     ? $0.id.uuidString < $1.id.uuidString : $0.createdAt < $1.createdAt
             }
@@ -65,11 +63,11 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
     }
 
     public func reminder(id: UUID) throws -> ReminderSnapshot? {
-        try value(id: id)?.snapshot()
+        value(id: id)?.snapshot()
     }
 
     public func save(_ mutation: EncodedReminderMutation) throws -> ReminderSnapshot {
-        let existing = try value(id: mutation.id)
+        let existing = value(id: mutation.id)
         let data: Data
         switch mutation.command {
         case .create(let proposed):
@@ -111,7 +109,7 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
         case .updateMetadataPreservingCurrentSchedule: break
         }
         for tagID in validated.tagIDs {
-            guard current("tag/\(tagID.uuidString)")?.payload != nil else {
+            guard archive.values["tag/\(tagID.uuidString)"]?.value.tag != nil else {
                 throw PersistenceError.tagNotFound(tagID)
             }
         }
@@ -125,18 +123,18 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
         )
         try append(
             entityKey: reminderKey(mutation.id),
-            payload: RetainedCoding.encode(RetainedReminderValue(snapshot)))
+            value: .reminder(RetainedReminderValue(snapshot)))
         return snapshot
     }
 
     public func delete(id: UUID) throws {
-        guard try value(id: id) != nil else { throw PersistenceError.reminderNotFound(id) }
-        try append(entityKey: reminderKey(id), payload: nil)
+        guard value(id: id) != nil else { throw PersistenceError.reminderNotFound(id) }
+        try append(entityKey: reminderKey(id), value: .deleted)
     }
 
     public func saveTag(_ mutation: EncodedTagMutation) throws -> TagSnapshot {
         let key = "tag/\(mutation.id.uuidString)"
-        let exists = current(key)?.payload != nil
+        let exists = archive.values[key]?.value.tag != nil
         switch mutation.command {
         case .create: if exists { throw TagRepositoryError.duplicateID(mutation.id) }
         case .update: if !exists { throw TagRepositoryError.notFound(mutation.id) }
@@ -172,90 +170,71 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
             normalizationVersion: mutation.normalizationVersion, createdAt: mutation.createdAt,
             updatedAt: mutation.updatedAt
         )
-        try append(entityKey: key, payload: RetainedCoding.encode(RetainedTagValue(snapshot)))
+        try append(entityKey: key, value: .tag(RetainedTagValue(snapshot)))
         return snapshot
     }
 
     public func deleteTag(id: UUID) throws {
-        guard current("tag/\(id.uuidString)")?.payload != nil else {
+        guard archive.values["tag/\(id.uuidString)"]?.value.tag != nil else {
             throw TagRepositoryError.notFound(id)
         }
         var next = archive
         for snapshot in try fetchCompleteSnapshot().reminders where snapshot.tagIDs.contains(id) {
             var reminder = RetainedReminderValue(snapshot)
             reminder.tagIDs.removeAll { $0 == id }
-            addRevision(
+            put(
                 to: &next, entityKey: reminderKey(snapshot.id),
-                payload: try RetainedCoding.encode(reminder))
+                value: .reminder(reminder))
         }
-        addRevision(to: &next, entityKey: "tag/\(id.uuidString)", payload: nil)
+        put(to: &next, entityKey: "tag/\(id.uuidString)", value: .deleted)
         try commit(next)
     }
 
     public func removeTagAssociation(tagID: UUID, from reminderID: UUID?) throws
         -> TagAssociationRemovalOutcome
     {
-        guard current("tag/\(tagID.uuidString)")?.payload != nil else {
+        guard archive.values["tag/\(tagID.uuidString)"]?.value.tag != nil else {
             throw TagRepositoryError.notFound(tagID)
         }
         var next = archive
         if let reminderID {
-            guard var reminder = try value(id: reminderID) else {
+            guard var reminder = value(id: reminderID) else {
                 throw PersistenceError.reminderNotFound(reminderID)
             }
             reminder.tagIDs.removeAll { $0 == tagID }
-            addRevision(
+            put(
                 to: &next, entityKey: reminderKey(reminderID),
-                payload: try RetainedCoding.encode(reminder))
+                value: .reminder(reminder))
         }
         let hasReference = try fetchCompleteSnapshot().reminders.contains {
             $0.id != reminderID && $0.tagIDs.contains(tagID)
         }
         if !hasReference {
-            addRevision(to: &next, entityKey: "tag/\(tagID.uuidString)", payload: nil)
+            put(to: &next, entityKey: "tag/\(tagID.uuidString)", value: .deleted)
         }
         try commit(next)
         return hasReference ? .tagRetained : .tagDeleted
     }
 
     public func globalDisplayCustomizationData() -> Data? {
-        current("customization/global")?.payload
+        archive.values["customization/global"]?.value.customization
     }
 
     public func saveGlobalDisplayCustomizationData(_ data: Data?) throws {
-        try append(entityKey: "customization/global", payload: data)
+        try append(
+            entityKey: "customization/global",
+            value: data.map(CurrentValue.customization) ?? .deleted)
     }
 
     public func saveDisplayCustomizationData(_ data: Data?, reminderID: UUID) throws
         -> ReminderSnapshot
     {
-        guard var reminder = try value(id: reminderID) else {
+        guard var reminder = value(id: reminderID) else {
             throw PersistenceError.reminderNotFound(reminderID)
         }
         reminder.displayCustomizationData = data
-        try append(entityKey: reminderKey(reminderID), payload: RetainedCoding.encode(reminder))
+        try append(entityKey: reminderKey(reminderID), value: .reminder(reminder))
         return reminder.snapshot()
-    }
-
-    public func canPublish(_ snapshot: ReminderSnapshot) -> Bool {
-        guard let current = current(reminderKey(snapshot.id)), let data = current.payload,
-            let value = try? JSONDecoder().decode(RetainedReminderValue.self, from: data),
-            value.snapshot() == snapshot
-        else { return false }
-        if archive.syncPreference == .off || systemLocalOnly { return true }
-        guard phase == .syncing, cloudImportSessions.isEmpty, let account = currentAccount else {
-            return false
-        }
-        var required = [current]
-        for tagID in snapshot.tagIDs {
-            guard let revision = self.current("tag/\(tagID.uuidString)"), revision.payload != nil
-            else { return false }
-            required.append(revision)
-        }
-        if let global = self.current("customization/global") { required.append(global) }
-        return required.allSatisfy {
-            sessionAcknowledgments[account]?[$0.id.uuidString] == $0.fingerprint
-        }
     }
 
     public func changes() -> AsyncStream<Void> {
@@ -271,29 +250,33 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
     public func status() -> RetainedSyncStatus {
         RetainedSyncStatus(
             isEnabled: archive.syncPreference != .off, phase: phase,
-            recoveryCopyCount: recoveryRevisions().count,
-            pendingRevisionCount: currentAccount.map { pendingRevisions(account: $0).count } ?? 0
+            pendingCount: comparisons().count
+                + (currentAccount.flatMap { archive.accounts[$0] }?.intents.count ?? 0)
         )
     }
 
     public func setSyncEnabled(_ enabled: Bool) throws {
         var next = archive
         next.syncPreference = enabled ? .enabled : .off
+        for account in next.accounts.keys {
+            next.accounts[account]?.reviewAll = true
+            if enabled { next.accounts[account]?.skipped.removeAll() }
+        }
         try commit(next)
         currentAccount = nil
         proposedAccount = nil
-        systemLocalOnly = false
+        hasFreshCloud = false
         phase = enabled ? .checking : .off
         notify()
     }
 
-    /// A nil identity is uncertainty, never evidence of a switch. Only positively known
-    /// system unavailability (signed out/restricted) permits the local-only gate.
+    /// An unavailable identity never grants account consent.
     @discardableResult
-    public func checkAccount(_ identity: String?, systemUnavailable: Bool = false) throws -> Bool {
+    public func checkAccount(_ identity: String?) throws -> Bool {
+        let previous = currentAccount
         currentAccount = nil
         proposedAccount = nil
-        systemLocalOnly = systemUnavailable
+        if previous != identity { hasFreshCloud = false }
         guard archive.syncPreference != .off else {
             phase = .off
             notify()
@@ -304,7 +287,6 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
             notify()
             return false
         }
-        systemLocalOnly = false
         if archive.acceptedAccount == identity {
             currentAccount = identity
             phase = .syncing
@@ -313,10 +295,9 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
         }
         // Empty installations have nothing to move. Every retained value without proven
         // account origin requires consent, including a migration from the old mirror.
-        if archive.revisions.isEmpty && archive.acceptedAccount == nil {
+        if archive.values.isEmpty && archive.acceptedAccount == nil {
             var next = archive
             next.acceptedAccount = identity
-            next.originAccount = identity
             try commit(next)
             currentAccount = identity
             phase = .syncing
@@ -336,7 +317,7 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
         var next = archive
         if accepted {
             next.acceptedAccount = identity
-            next.originAccount = identity
+            next.accounts[identity, default: CurrentAccountState()].reviewAll = true
         } else {
             next.syncPreference = .off
         }
@@ -349,238 +330,47 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
 
     public func account() -> String? { currentAccount }
 
-    public func pendingRevisions(account: String) -> [RetainedCloudRevision] {
-        guard currentAccount == account, phase == .syncing else { return [] }
-        return archive.revisions.values.filter {
-            archive.acknowledgments[account]?[$0.id.uuidString] != $0.fingerprint
-        }.sorted { $0.id.uuidString < $1.id.uuidString }
-    }
-
-    public func acknowledge(_ revision: RetainedCloudRevision, account: String) throws {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
-        }
-        guard archive.revisions[revision.id.uuidString] == revision else {
-            throw RetainedStoreError.invalidRevision
-        }
-        if archive.acknowledgments[account]?[revision.id.uuidString] == revision.fingerprint {
-            sessionAcknowledgments[account, default: [:]][revision.id.uuidString] =
-                revision.fingerprint
-            notify()
-            return
-        }
-        var next = archive
-        next.acknowledgments[account, default: [:]][revision.id.uuidString] = revision.fingerprint
-        try commit(next)
-        sessionAcknowledgments[account, default: [:]][revision.id.uuidString] = revision.fingerprint
-    }
-
-    public func importRevision(_ revision: RetainedCloudRevision, account: String) throws {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
-        }
-        try validateRevision(revision)
-        if let existing = archive.revisions[revision.id.uuidString], existing != revision {
-            throw RetainedStoreError.immutableRevisionCollision
-        }
-        if archive.revisions[revision.id.uuidString] == revision,
-            archive.acknowledgments[account]?[revision.id.uuidString] == revision.fingerprint
-        {
-            sessionAcknowledgments[account, default: [:]][revision.id.uuidString] =
-                revision.fingerprint
-            notify()
-            return
-        }
-        var next = archive
-        next.revisions[revision.id.uuidString] = revision
-        next.acknowledgments[account, default: [:]][revision.id.uuidString] = revision.fingerprint
-        try commit(next)
-        sessionAcknowledgments[account, default: [:]][revision.id.uuidString] = revision.fingerprint
-    }
-
-    public func recoveryRevisions() -> [RetainedCloudRevision] {
-        archive.revisions.values.filter { revision in
-            let selected = current(revision.entityKey)
-            return selected?.id != revision.id && selected?.payload != revision.payload
-        }.sorted { $0.id.uuidString < $1.id.uuidString }
-    }
-
-    /// Restore creates a new version and retains every previous value, including tombstones.
-    public func restoreRevision(_ id: UUID) throws {
-        guard let revision = archive.revisions[id.uuidString] else {
-            throw RetainedStoreError.invalidRevision
-        }
-        try append(entityKey: revision.entityKey, payload: revision.payload)
-    }
-
-    /// Disk receipts are an optimization, not proof about the currently signed database.
-    /// Revalidate visible heads after process restart before releasing publication.
-    public func revisionsNeedingReceiptValidation(account: String) -> [RetainedCloudRevision] {
-        guard currentAccount == account, phase == .syncing else { return [] }
-        return Set(archive.revisions.values.map(\.entityKey)).compactMap { current($0) }.filter {
-            sessionAcknowledgments[account]?[$0.id.uuidString] != $0.fingerprint
-                && (archive.acknowledgments[account]?[$0.id.uuidString] == $0.fingerprint
-                    || archive.legacyCommitted[account]?[$0.id.uuidString] == $0.fingerprint)
-        }
-    }
-
-    /// A positively missing saved record means archived receipts must be rebuilt. All
-    /// immutable values remain pending; no timestamp or inferred environment can release them.
-    public func resetCloudReceipts(account: String) throws {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
-        }
-        var next = archive
-        next.acknowledgments[account] = [:]
-        next.legacyCommitted[account] = [:]
-        try commit(next)
-        sessionAcknowledgments[account] = [:]
-        notify()
-    }
-
-    public func beginCloudImport(account: String) throws -> UUID {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
-        }
-        let session = UUID()
-        cloudImportSessions.insert(session)
-        notify()
-        return session
-    }
-
-    public func finishCloudImport(_ session: UUID) {
-        guard cloudImportSessions.remove(session) != nil else { return }
-        notify()
-    }
-
-    public func engineState(account: String) -> Data? { archive.engineStates[account] }
-
-    public func saveEngineState(_ data: Data, account: String) throws {
-        guard currentAccount == account, phase == .syncing else {
-            throw RetainedStoreError.staleAccount
-        }
-        var next = archive
-        next.engineStates[account] = data
-        try commit(next, notifyObservers: false)
-    }
-
-    public func invalidateReceipts(account: String) throws {
-        var next = archive
-        next.acknowledgments[account] = [:]
-        next.engineStates.removeValue(forKey: account)
-        next.acceptedAccount = nil
-        try commit(next)
-        sessionAcknowledgments[account] = [:]
-        currentAccount = nil
-        proposedAccount = account
-        phase = .confirmationRequired
-        notify()
-    }
-
-    public func markSyncFailed() {
-        guard phase != .off, phase != .confirmationRequired, phase != .unavailable else { return }
-        phase = .failed
-        notify()
-    }
-
-    private func validateRevision(_ revision: RetainedCloudRevision) throws {
-        guard revision.schemaVersion == 1, !revision.parents.contains(revision.id),
-            revision.entityKey.hasPrefix("reminder/") || revision.entityKey.hasPrefix("tag/")
-                || revision.entityKey == "customization/global"
-        else { throw RetainedStoreError.invalidRevision }
-        if let payload = revision.payload {
-            if revision.entityKey.hasPrefix("reminder/") {
-                let value = try JSONDecoder().decode(RetainedReminderValue.self, from: payload)
-                guard revision.entityKey == reminderKey(value.id) else {
-                    throw RetainedStoreError.invalidRevision
-                }
-            } else if revision.entityKey.hasPrefix("tag/") {
-                let value = try JSONDecoder().decode(RetainedTagValue.self, from: payload)
-                guard revision.entityKey == "tag/\(value.id.uuidString)" else {
-                    throw RetainedStoreError.invalidRevision
-                }
-            }
-        }
-        for parent in revision.parents {
-            if let existing = archive.revisions[parent.uuidString] {
-                guard existing.entityKey == revision.entityKey else {
-                    throw RetainedStoreError.invalidRevision
-                }
-                var pending = [existing]
-                var visited: Set<UUID> = []
-                while let ancestor = pending.popLast() {
-                    guard ancestor.id != revision.id else {
-                        throw RetainedStoreError.invalidRevision
-                    }
-                    if visited.insert(ancestor.id).inserted {
-                        pending.append(
-                            contentsOf: ancestor.parents.compactMap {
-                                archive.revisions[$0.uuidString]
-                            })
-                    }
-                }
-            }
-        }
-        // Also validate children imported before their parents.
-        guard
-            !archive.revisions.values.contains(where: {
-                $0.parents.contains(revision.id) && $0.entityKey != revision.entityKey
-            })
-        else { throw RetainedStoreError.invalidRevision }
-    }
-
     private func reminderKey(_ id: UUID) -> String { "reminder/\(id.uuidString)" }
 
-    private func value(id: UUID) throws -> RetainedReminderValue? {
-        guard let data = current(reminderKey(id))?.payload else { return nil }
-        return try JSONDecoder().decode(RetainedReminderValue.self, from: data)
+    private func value(id: UUID) -> RetainedReminderValue? {
+        archive.values[reminderKey(id)]?.value.reminder
     }
 
-    private func activeRevisions(prefix: String) -> [RetainedCloudRevision] {
-        Set(archive.revisions.values.map(\.entityKey)).filter { $0.hasPrefix(prefix) }.compactMap {
-            current($0)
-        }
-    }
-
-    private func heads(_ key: String) -> [RetainedCloudRevision] {
-        let versions = archive.revisions.values.filter { $0.entityKey == key }
-        let superseded = Set(versions.flatMap(\.parents))
-        return versions.filter { !superseded.contains($0.id) }.sorted {
-            $0.id.uuidString < $1.id.uuidString
-        }
-    }
-
-    private func current(_ key: String) -> RetainedCloudRevision? { heads(key).last }
-
-    private func append(entityKey: String, payload: Data?) throws {
+    private func append(entityKey: String, value: CurrentValue) throws {
         var next = archive
-        addRevision(to: &next, entityKey: entityKey, payload: payload)
+        put(to: &next, entityKey: entityKey, value: value)
         try commit(next)
     }
 
-    private func addRevision(to next: inout RetainedArchive, entityKey: String, payload: Data?) {
-        let revision = RetainedCloudRevision(
-            entityKey: entityKey, parents: heads(entityKey).map(\.id), payload: payload)
-        next.revisions[revision.id.uuidString] = revision
+    func put(to next: inout CurrentArchive, entityKey: String, value: CurrentValue) {
+        next.values[entityKey] = LocalCurrent(value: value)
     }
 
-    func commit(_ next: RetainedArchive, notifyObservers: Bool = true) throws {
+    func commit(_ next: CurrentArchive) throws {
+        guard next != archive else { return }
         try Self.write(next, to: url)
+        if next.values != archive.values { localChangeStamp = UUID() }
         archive = next
-        if notifyObservers { notify() }
+        notify()
     }
 
-    private static func write(_ archive: RetainedArchive, to url: URL) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try RetainedCoding.encode(archive).write(to: url, options: .atomic)
-        let handle = try FileHandle(forWritingTo: url)
+    static func write(_ value: some Encodable, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".punctual-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try RetainedCoding.encode(value).write(to: temporary, options: .withoutOverwriting)
+        let handle = try FileHandle(forWritingTo: temporary)
         do {
             try handle.synchronize()
             try handle.close()
         } catch {
             try? handle.close()
             throw error
+        }
+        // Rename is the commit point. All fallible preparation precedes replacement.
+        if rename(temporary.path, url.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }
 
@@ -589,7 +379,7 @@ public actor RetainedReminderRepository: ReminderRepository, ReminderCloudCommit
             && date.timeIntervalSince1970.rounded(.towardZero) == date.timeIntervalSince1970
     }
 
-    private func notify() { for observer in observers.values { observer.yield(()) } }
+    func notify() { for observer in observers.values { observer.yield(()) } }
     private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
 }
 
@@ -598,11 +388,14 @@ private final class RetainedRepositoryRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var repositories: [URL: RetainedReminderRepository] = [:]
 
-    func open(url: URL, legacy: RetainedLegacySnapshot?) throws -> RetainedReminderRepository {
+    func open(url: URL, legacy: RetainedLegacySnapshot?, previousURL: URL?) throws
+        -> RetainedReminderRepository
+    {
         try lock.withLock {
             let key = url.standardizedFileURL.resolvingSymlinksInPath()
             if let repository = repositories[key] { return repository }
-            let repository = try RetainedReminderRepository(url: key, legacy: legacy)
+            let repository = try RetainedReminderRepository(
+                url: key, legacy: legacy, previousURL: previousURL)
             repositories[key] = repository
             return repository
         }
