@@ -45,7 +45,15 @@ private struct OfflineAcceptanceHarness {
     func exerciseLocalStore() async throws -> OfflineAcceptanceResult {
         // This boundary intentionally controls only a local SwiftData store. It makes no claim
         // that a test can force CloudKit or network state.
-        let repository = try SwiftDataReminderRepository.inMemory()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString, isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let container = try await LocalReminderStore.open(
+            migrating: directory.appendingPathComponent("legacy.store")
+        )
+        let repository = SwiftDataReminderRepository(container: container)
         let preference = OfflinePreferenceStore(enabled: true)
         let reconcileTrace = OfflineReconcileTrace()
         let cleanupTrace = OfflineCleanupTrace()
