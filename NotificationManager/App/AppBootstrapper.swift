@@ -71,8 +71,9 @@ final class AppBootstrapper {
                 widgetSnapshotPublication = { _, _ in }
             }
             let compositionRoot = PersistenceCompositionRoot(
+                makeContainer: { try LocalReminderStore.open(migrating: $0.url) },
                 makeEnvironment: { container in
-                    AppEnvironment.production(
+                    try AppEnvironment.production(
                         container: container,
                         notificationDelegate: notificationDelegate,
                         preferenceStore: preferenceStore,

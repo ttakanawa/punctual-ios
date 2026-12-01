@@ -105,8 +105,10 @@ public enum LocalReminderStore {
 }
 
 @Model
-private final class LocalReminderStoreMigration {
+final class LocalReminderStoreMigration {
     var completed: Bool = true
+    var syncAccount: String?
+    var syncMirror: UUID?
 
     init() {}
 }

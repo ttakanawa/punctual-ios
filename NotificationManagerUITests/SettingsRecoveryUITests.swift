@@ -57,6 +57,33 @@ final class SettingsRecoveryUITests: XCTestCase {
     }
 
     @MainActor
+    func testICloudSwitchStaysOffUntilConfirmedAndCanBeDisabled() {
+        let app = launch(scenario: "icloud-sync")
+        let toggle = app.switches["settings.icloud.sync-toggle"]
+        for _ in 0..<3 where !toggle.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 2))
+        XCTAssertEqual(toggle.value as? String, "0")
+
+        let switchControl = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        switchControl.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(alert.staticTexts["Use your iCloud reminders on this device?"].exists)
+        alert.buttons["Not Now"].tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+
+        switchControl.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Use iCloud Reminders"].tap()
+        let enabled = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
+        wait(for: [enabled], timeout: 3)
+        switchControl.tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
+    @MainActor
     func testAppIconPickerChangesDeterministicSelection() {
         let app = launch(scenario: "settings")
         let row = app.buttons["settings.app-icon"]

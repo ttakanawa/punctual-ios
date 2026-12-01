@@ -34,7 +34,7 @@ public actor SwiftDataReminderRepository: ReminderRepository {
     private let saveFailure: PersistenceSaveFailure?
     private let snapshotAttemptLimit: Int
     private let completeSnapshotInterFetchHook: @Sendable (Int) throws -> Void
-    private let storeCoordinator: StoreCoordinator
+    let storeCoordinator: StoreCoordinator
 
     public init(
         container: ModelContainer,
@@ -430,7 +430,7 @@ public actor SwiftDataReminderRepository: ReminderRepository {
         }
     }
 
-    private func makeContext() -> ModelContext {
+    nonisolated func makeContext() -> ModelContext {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         return context
@@ -539,7 +539,7 @@ public actor SwiftDataReminderRepository: ReminderRepository {
         }
     }
 
-    private func injectSaveFailureIfNeeded() throws {
+    nonisolated func injectSaveFailureIfNeeded() throws {
         if case .diskFull = saveFailure {
             throw PersistenceError.diskFull
         }
@@ -597,7 +597,7 @@ private enum StoreIdentity: Hashable, Sendable {
     }
 }
 
-private final class StoreCoordinator: @unchecked Sendable {
+final class StoreCoordinator: @unchecked Sendable {
     private let lock = NSLock()
 
     func withCriticalSection<Result: Sendable>(

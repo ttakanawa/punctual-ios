@@ -24,7 +24,7 @@ final class LocalizationAccessibilityUITests: XCTestCase {
         )
         XCTAssertTrue(
             app.staticTexts[
-                "リマインダーとタグは、OS が利用可能にしたときに SwiftData の自動 iCloud 同期を使用します。"
+                "通知とタグはこの端末に保存されます。 アプリで iCloud 同期をオンにすると、Apple が変更を iCloud と同期します。"
             ].exists
         )
     }
