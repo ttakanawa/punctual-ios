@@ -1,6 +1,7 @@
 #if DEBUG
     import Foundation
     import NotificationManagerApplication
+    import NotificationManagerDomain
     import NotificationManagerPersistence
     import SwiftUI
 
@@ -33,6 +34,7 @@
             let iCloudSyncModel = ICloudSyncStatusModel(
                 accountAvailability: .available,
                 syncActivity: .succeeded,
+                sync: scenario == "icloud-sync" ? Self.makeSyncFixture() : nil,
                 notificationCenter: NotificationCenter(),
                 accountStatus: { .available }
             )
@@ -93,7 +95,7 @@
             switch scenario {
             case "icloud-status":
                 AdaptiveRootView(router: router, listModel: listModel)
-            case "settings":
+            case "settings", "icloud-sync":
                 NavigationStack {
                     if tagsSeeded {
                         SettingsView(
@@ -113,6 +115,26 @@
                 NotificationNoLongerAvailableView()
             default:
                 NotificationNoLongerAvailableView()
+            }
+        }
+
+        private static func makeSyncFixture() -> ReminderSyncCoordinator {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString)
+            do {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true)
+                let container = try LocalReminderStore.open(
+                    migrating: directory.appendingPathComponent("legacy.store")
+                )
+                return try ReminderSyncCoordinator(
+                    local: SwiftDataReminderRepository(container: container),
+                    account: { "ui-test-account" },
+                    readCloud: { _ in Task15ReminderMirror.empty },
+                    openMirror: { _ in Task15ReminderMirror() }
+                )
+            } catch {
+                preconditionFailure("Unable to create the iCloud UI fixture: \(error)")
             }
         }
 
@@ -136,6 +158,21 @@
 
         func setEnabled(_ enabled: Bool) {
             self.enabled = enabled
+        }
+    }
+
+    @MainActor
+    private final class Task15ReminderMirror: ReminderSyncMirror {
+        static let empty = ICloudReminderSnapshot(
+            rows: CompleteReminderSnapshot(reminders: [], tags: []), records: [:]
+        )
+
+        func read(account: String) throws -> ICloudReminderSnapshot { Self.empty }
+
+        func apply(
+            from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot
+        ) throws {
+            throw ReminderSyncError.unavailable
         }
     }
 

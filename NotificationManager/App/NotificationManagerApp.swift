@@ -13,9 +13,11 @@ struct NotificationManagerApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-ui-testing") {
                     let scenario = Self.uiScenario
-                    if ["settings", "icloud-status", "data-unavailable", "notification-unavailable"]
-                        .contains(scenario)
-                    {
+                    if [
+                        "settings", "icloud-status", "icloud-sync", "data-unavailable",
+                        "notification-unavailable"
+                    ]
+                    .contains(scenario) {
                         Task15UITestFixtureRoot(scenario: scenario)
                     } else {
                         Task14UITestFixtureRoot()

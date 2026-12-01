@@ -23,7 +23,7 @@ final class AppEnvironment {
     )
 
     let container: ModelContainer?
-    let repository: SwiftDataReminderRepository?
+    let repository: (any ReminderRepository)?
     let eligibilityIndexStore: ForegroundEligibilityIndexStore
     let listModel: ReminderListModel
     let router: AppRouter
@@ -103,7 +103,7 @@ final class AppEnvironment {
 
     private init(
         container: ModelContainer,
-        repository: SwiftDataReminderRepository,
+        repository: any ReminderRepository,
         eligibilityIndexStore: ForegroundEligibilityIndexStore,
         listModel: ReminderListModel,
         router: AppRouter,
@@ -152,8 +152,15 @@ final class AppEnvironment {
         notificationCenter: SystemNotificationCenterClient,
         cleanupService: NotificationCleanupService,
         widgetSnapshotPublication: @escaping WidgetSnapshotPublication
-    ) -> AppEnvironment {
-        let repository = SwiftDataReminderRepository(container: container)
+    ) throws -> AppEnvironment {
+        let local = SwiftDataReminderRepository(container: container)
+        guard let configuration = container.configurations.first else {
+            throw PersistenceError.storeFailure
+        }
+        let sync = try ReminderSyncCoordinator.production(
+            local: local, directory: configuration.url.deletingLastPathComponent()
+        )
+        let repository = DeviceReminderRepository(local: local, sync: sync)
         let eligibilityIndexStore = notificationDelegate.eligibilityIndex
         let stateStore = DeviceSchedulingStateStore()
         let worker = NotificationReconcileWorker(
@@ -246,7 +253,7 @@ final class AppEnvironment {
             pendingCleaner: cleanupService,
             reconciler: worker
         )
-        let iCloudSyncStatusModel = ICloudSyncStatusModel()
+        let iCloudSyncStatusModel = ICloudSyncStatusModel(sync: sync)
         let appIconModel = AppIconSelectionModel(
             service: UIApplicationAppIconService()
         )
@@ -298,30 +305,19 @@ final class AppEnvironment {
                 await settingsModel.load()
             },
             refreshModelSnapshot: {
+                await sync.requestRefresh()
                 await relay.refreshPresentation()
             }
         )
-        let notificationHandlingActivation: NotificationHandlingActivation = {
-            notificationDelegate.bind(
-                reminderLookup: { reminderID in
-                    await responseSnapshotPreparer.prepare(reminderID: reminderID)
-                },
-                routeResponse: { destination in
-                    switch destination {
-                    case .reminderEdit(let reminderID):
-                        router.showReminder(reminderID)
-                    case .notificationUnavailable:
-                        router.showNotificationUnavailable()
-                    }
-                },
-                openURL: { url in
-                    UIApplication.shared.open(url)
-                },
-                reconcileAfterNotification: { trigger in
-                    await lifecycle.handle(trigger)
-                }
-            )
+        sync.didImport = { [weak worker] in
+            eligibilityIndexStore.markStale()
+            await relay.refreshPresentation()
+            await worker?.requestReconcile(.modelChanged)
         }
+        let notificationHandlingActivation = makeNotificationHandlingActivation(
+            delegate: notificationDelegate, snapshotPreparer: responseSnapshotPreparer,
+            router: router, lifecycle: lifecycle
+        )
         let environment = AppEnvironment(
             container: container,
             repository: repository,
@@ -351,6 +347,35 @@ final class AppEnvironment {
             }
         )
         return environment
+    }
+
+    private static func makeNotificationHandlingActivation(
+        delegate: NotificationApplicationDelegate,
+        snapshotPreparer: NotificationResponseSnapshotPreparer,
+        router: AppRouter,
+        lifecycle: AppLifecycleCoordinator
+    ) -> NotificationHandlingActivation {
+        {
+            delegate.bind(
+                reminderLookup: { reminderID in
+                    await snapshotPreparer.prepare(reminderID: reminderID)
+                },
+                routeResponse: { destination in
+                    switch destination {
+                    case .reminderEdit(let reminderID):
+                        router.showReminder(reminderID)
+                    case .notificationUnavailable:
+                        router.showNotificationUnavailable()
+                    }
+                },
+                openURL: { url in
+                    UIApplication.shared.open(url)
+                },
+                reconcileAfterNotification: { trigger in
+                    await lifecycle.handle(trigger)
+                }
+            )
+        }
     }
 
     private static func makeFormActions(
