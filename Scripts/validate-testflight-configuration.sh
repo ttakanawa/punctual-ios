@@ -40,6 +40,8 @@ widget_entitlements_json=$(plutil -convert json -o - "$widget_entitlements")
 project_json=$(plutil -convert json -o - "$project_file")
 
 assert_equal "Punctual" "$(printf '%s' "$info_json" | jq -r '.CFBundleDisplayName')" "CFBundleDisplayName"
+assert_equal '$(PRODUCT_NAME)' "$(printf '%s' "$info_json" | jq -r '.CFBundleName')" "CFBundleName"
+assert_equal '$(EXECUTABLE_NAME)' "$(printf '%s' "$info_json" | jq -r '.CFBundleExecutable')" "CFBundleExecutable"
 assert_equal '$(MARKETING_VERSION)' "$(printf '%s' "$info_json" | jq -r '.CFBundleShortVersionString')" "CFBundleShortVersionString"
 assert_equal '$(CURRENT_PROJECT_VERSION)' "$(printf '%s' "$info_json" | jq -r '.CFBundleVersion')" "CFBundleVersion"
 assert_equal '$(MARKETING_VERSION)' "$(printf '%s' "$widget_info_json" | jq -r '.CFBundleShortVersionString')" "Widget CFBundleShortVersionString"
@@ -129,6 +131,18 @@ app_target_id=$(printf '%s' "$project_json" | jq -r '
     | if length == 1 then .[0] else empty end
 ')
 [ -n "$app_target_id" ] || fail "project must contain one NotificationManager app target"
+
+printf '%s' "$project_json" | jq -e --arg app_target_id "$app_target_id" '
+    .objects as $objects
+    | $objects[$app_target_id] as $app
+    | $app.productName == "Punctual"
+    and $objects[$app.productReference].path == "Punctual.app"
+    and all(
+        $objects[$app.buildConfigurationList].buildConfigurations[];
+        $objects[.].buildSettings.PRODUCT_NAME == "Punctual"
+        and $objects[.].buildSettings.PRODUCT_MODULE_NAME == "NotificationManager"
+    )
+' >/dev/null || fail "app must build Punctual.app with the NotificationManager module in Debug and Release"
 
 printf '%s' "$project_json" | jq -e \
     --arg app_target_id "$app_target_id" \
