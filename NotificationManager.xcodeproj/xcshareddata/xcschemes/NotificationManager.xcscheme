@@ -3,7 +3,7 @@
    <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES" buildArchitectures="Automatic">
       <BuildActionEntries>
          <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
-            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="NotificationManager.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/>
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="Punctual.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/>
          </BuildActionEntry>
          <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
             <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000002" BuildableName="NotificationManagerTests.xctest" BlueprintName="NotificationManagerTests" ReferencedContainer="container:NotificationManager.xcodeproj"/>
@@ -24,9 +24,9 @@
       </Testables>
    </TestAction>
    <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES">
-      <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="NotificationManager.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/></BuildableProductRunnable>
+      <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="Punctual.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/></BuildableProductRunnable>
    </LaunchAction>
-   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES"><BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="NotificationManager.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/></BuildableProductRunnable></ProfileAction>
+   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES"><BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A70000000000000000000001" BuildableName="Punctual.app" BlueprintName="NotificationManager" ReferencedContainer="container:NotificationManager.xcodeproj"/></BuildableProductRunnable></ProfileAction>
    <AnalyzeAction buildConfiguration="Debug"/>
    <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>

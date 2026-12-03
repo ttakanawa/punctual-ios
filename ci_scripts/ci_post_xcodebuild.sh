@@ -19,7 +19,7 @@ case "${CI_COMMIT:-}" in
 esac
 [ "${#CI_COMMIT}" -eq 40 ] || fail "CI_COMMIT must be a full commit SHA"
 
-github_repository=ttakanawa/notification-ios
+github_repository=ttakanawa/punctual-ios
 repository_url="https://github.com/$github_repository"
 notes_directory="$CI_PRIMARY_REPOSITORY_PATH/TestFlight"
 notes_file="$notes_directory/WhatToTest.en-US.txt"
