@@ -156,6 +156,9 @@ struct SettingsView: View {
 
     private var iCloudSection: some View {
         Section {
+            if let sync = iCloudModel.sync {
+                ICloudReminderSyncControls(sync: sync)
+            }
             LabeledContent {
                 accountStatusValue
             } label: {
@@ -209,15 +212,26 @@ struct SettingsView: View {
 
     private var syncActivityValue: some View {
         HStack(spacing: 8) {
-            if iCloudModel.syncActivity == .inProgress {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityHidden(true)
+            if let sync = iCloudModel.sync, sync.state != .enabled {
+                Text(LocalizedStringResource("settings.icloud.activity.off", table: "Settings"))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings.icloud.activity-status")
+            } else {
+                observedSyncActivity
             }
-            Text(iCloudModel.syncActivity.localizedResource)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings.icloud.activity-status")
         }
+    }
+
+    @ViewBuilder
+    private var observedSyncActivity: some View {
+        if iCloudModel.syncActivity == .inProgress {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+        }
+        Text(iCloudModel.syncActivity.localizedResource)
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("settings.icloud.activity-status")
     }
 
     private var notificationsEnabledBinding: Binding<Bool> {

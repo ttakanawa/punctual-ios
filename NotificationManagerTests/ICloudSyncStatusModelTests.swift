@@ -133,6 +133,27 @@ import Testing
     }
 
     @MainActor
+    @Test func accountNotificationDoesNotWaitForTheMainActor() async {
+        let center = NotificationCenter()
+        let model = ICloudSyncStatusModel(notificationCenter: center, accountStatus: { .available })
+        model.start()
+        let posted = DispatchSemaphore(value: 0)
+        let beginPosting = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { ready in
+            Thread.detachNewThread {
+                ready.resume()
+                beginPosting.wait()
+                center.post(name: .CKAccountChanged, object: nil)
+                posted.signal()
+            }
+        }
+        beginPosting.signal()
+        withExtendedLifetime(model) {
+            #expect(posted.wait(timeout: .now() + 10) == .success)
+        }
+    }
+
+    @MainActor
     private func makeModel() -> ICloudSyncStatusModel {
         ICloudSyncStatusModel(
             notificationCenter: NotificationCenter(),

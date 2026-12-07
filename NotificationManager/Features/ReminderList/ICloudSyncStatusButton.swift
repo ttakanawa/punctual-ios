@@ -5,10 +5,15 @@ struct ICloudSyncStatusButton: View {
     let action: () -> Void
 
     var body: some View {
-        let presentation = ICloudSyncStatusPresentation(
-            accountAvailability: model.accountAvailability,
-            syncActivity: model.syncActivity
-        )
+        let presentation: ICloudSyncStatusPresentation =
+            if let sync = model.sync, sync.state != .enabled {
+                .off
+            } else {
+                ICloudSyncStatusPresentation(
+                    accountAvailability: model.accountAvailability,
+                    syncActivity: model.syncActivity
+                )
+            }
 
         Button(action: action) {
             Label(
@@ -24,6 +29,7 @@ struct ICloudSyncStatusButton: View {
 }
 
 enum ICloudSyncStatusPresentation: Equatable {
+    case off
     case account(ICloudAccountAvailability)
     case activity(ICloudSyncActivity)
 
@@ -37,7 +43,7 @@ enum ICloudSyncStatusPresentation: Equatable {
         switch self {
         case .account(.checking), .account(.available), .activity(.notObserved):
             "icloud"
-        case .account(.noAccount), .account(.restricted):
+        case .off, .account(.noAccount), .account(.restricted):
             "icloud.slash"
         case .account(.temporarilyUnavailable), .account(.couldNotDetermine), .activity(.failed):
             "exclamationmark.icloud"
@@ -50,7 +56,8 @@ enum ICloudSyncStatusPresentation: Equatable {
 
     var tint: Color {
         switch self {
-        case .account(.checking), .account(.available), .account(.noAccount), .account(.restricted),
+        case .off, .account(.checking), .account(.available), .account(.noAccount),
+            .account(.restricted),
             .activity(.notObserved):
             .secondary
         case .account(.temporarilyUnavailable), .account(.couldNotDetermine), .activity(.failed):
@@ -64,6 +71,8 @@ enum ICloudSyncStatusPresentation: Equatable {
 
     var localizedResource: LocalizedStringResource {
         switch self {
+        case .off:
+            LocalizedStringResource("settings.icloud.activity.off", table: "Settings")
         case .account(let availability):
             availability.localizedResource
         case .activity(let activity):

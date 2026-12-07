@@ -157,7 +157,7 @@ final class AppLifecycleCoordinator {
             notificationCenter.addObserver(
                 forName: name,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] _ in
                 eligibilityIndexStore.markStale()
                 Task { @MainActor [weak self] in

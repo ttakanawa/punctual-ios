@@ -85,6 +85,7 @@ final class ICloudSyncStatusModel {
 
     private(set) var accountAvailability: ICloudAccountAvailability
     private(set) var syncActivity: ICloudSyncActivity
+    let sync: ReminderSyncCoordinator?
 
     @ObservationIgnored private let notificationCenter: NotificationCenter
     @ObservationIgnored private let accountStatus: AccountStatus
@@ -98,6 +99,7 @@ final class ICloudSyncStatusModel {
     init(
         accountAvailability: ICloudAccountAvailability = .checking,
         syncActivity: ICloudSyncActivity = .notObserved,
+        sync: ReminderSyncCoordinator? = nil,
         notificationCenter: NotificationCenter = .default,
         accountStatus: @escaping AccountStatus = {
             let status = try await CKContainer.default().accountStatus()
@@ -106,6 +108,7 @@ final class ICloudSyncStatusModel {
     ) {
         self.accountAvailability = accountAvailability
         self.syncActivity = syncActivity
+        self.sync = sync
         self.notificationCenter = notificationCenter
         self.accountStatus = accountStatus
     }
@@ -118,7 +121,7 @@ final class ICloudSyncStatusModel {
             notificationCenter.addObserver(
                 forName: NSPersistentCloudKitContainer.eventChangedNotification,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] notification in
                 guard
                     let event = notification.userInfo?[
@@ -136,9 +139,10 @@ final class ICloudSyncStatusModel {
             notificationCenter.addObserver(
                 forName: .CKAccountChanged,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.sync?.accountDidChange()
                     await self?.refreshAccountAvailability()
                 }
             })

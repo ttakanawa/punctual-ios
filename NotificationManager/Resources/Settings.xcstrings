@@ -1,6 +1,78 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "settings.icloud.sync-toggle": {
+      "comment": "Device-specific setting for Punctual's automatic iCloud synchronization.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync with iCloud on this device" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "この端末で iCloud と同期" } }
+      }
+    },
+    "settings.icloud.activity.off": {
+      "comment": "Sync activity status when Punctual's device switch is off.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off on this device" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "この端末ではオフ" } }
+      }
+    },
+    "settings.icloud.resume.title": {
+      "comment": "Title of the one-time confirmation to use iCloud data on this device.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use your iCloud reminders on this device?" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "iCloud の通知をこの端末に取り込みますか？" } }
+      }
+    },
+    "settings.icloud.resume.cancel": {
+      "comment": "Dismisses the import confirmation and leaves iCloud sync off.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not Now" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "今はしない" } }
+      }
+    },
+    "settings.icloud.resume.confirm": {
+      "comment": "Approves replacement using the complete iCloud dataset.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use iCloud Reminders" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "iCloud の通知を使う" } }
+      }
+    },
+    "settings.icloud.resume.message": {
+      "comment": "Explains the effect of replacing the locally stored reminders and tags with iCloud data.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This replaces the reminders and tags on this device with those in iCloud. Additions and edits made only on this device will be lost. Reminders deleted only on this device may reappear." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "この端末の通知とタグを iCloud に保存されている内容で置き換えます。 この端末だけで追加・編集した内容は失われ、端末だけで削除した通知は再び表示されることがあります。" } }
+      }
+    },
+    "settings.icloud.resume.progress": {
+      "comment": "Status while identifying the account or verifying and importing its data.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Checking iCloud…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "iCloud を確認中…" } }
+      }
+    },
+    "settings.icloud.disable.failed": {
+      "comment": "Shown when synchronization stopped but saving the off setting failed.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync stopped, but an error occurred while saving the setting. Your reminders are still on this device." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "同期は停止しましたが、設定の保存中にエラーが発生しました。 通知はこの端末に残っています。" } }
+      }
+    },
+    "settings.icloud.resume.failed": {
+      "comment": "Status when iCloud sync cannot be enabled or safely continued.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "iCloud sync is off. Your reminders are still on this device. Try again when iCloud is available." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "iCloud 同期はオフです。 通知はこの端末に保存されています。 iCloud を利用できる状態で再試行してください。" } }
+      }
+    },
     "settings.alarmkit-trial.refresh-state": {
       "comment": "Refreshes the tracked trial's current state from AlarmKit.",
       "extractionState": "manual",
@@ -212,13 +284,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "iCloud account changes and the local copy that remains are managed by the operating system and are not guaranteed by this app."
+            "value": "If access to your iCloud account is removed, reminders and tags stay on this device. Confirm which iCloud data to use before syncing again."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "iCloud アカウントの変更と端末に残るローカルコピーは OS が管理し、このアプリでは保証しません。"
+            "value": "iCloud を利用できなくなっても、通知とタグはこの端末に残ります。 同期を再開するときは、iCloud の内容を取り込む前に確認が表示されます。"
           }
         }
       }
@@ -230,13 +302,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reminders and tags use SwiftData automatic iCloud sync when the operating system makes it available."
+            "value": "Reminders and tags are stored on this device. When you turn on iCloud sync in the app, Apple syncs changes with iCloud."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "リマインダーとタグは、OS が利用可能にしたときに SwiftData の自動 iCloud 同期を使用します。"
+            "value": "通知とタグはこの端末に保存されます。 アプリで iCloud 同期をオンにすると、Apple が変更を iCloud と同期します。"
           }
         }
       }
@@ -1034,19 +1106,19 @@
       }
     },
     "settings.icloud.explanation": {
-      "comment": "Clarifies that the displayed iCloud status is limited to activity observed on this device and is not a global completion guarantee.",
+      "comment": "Explains device retention and Apple's handling of previously submitted sync changes.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Shows iCloud activity observed on this device. It does not guarantee that every device is up to date."
+            "value": "Your reminders stay on this device when sync is off. iCloud may finish sending changes it already received from this device."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このデバイスで観測した iCloud の処理状況です。すべてのデバイスへの反映完了を保証するものではありません。"
+            "value": "同期をオフにしても、この端末の通知は残ります。 すでに iCloud に渡した変更は、オフにした後で送信が完了する場合があります。"
           }
         }
       }
@@ -1058,13 +1130,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This setting applies only to this device. Turning it off keeps reminders and tags in iCloud and removes app-owned pending notifications from this device."
+            "value": "Turning this off removes pending notifications from this device. Your reminders and tags stay on this device."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この設定はこの端末だけに適用されます。オフにしてもリマインダーとタグは iCloud に残り、この端末で保留中のアプリ通知を削除します。"
+            "value": "オフにすると、この端末で保留中の通知を削除します。 リマインダーとタグはこの端末に残ります。"
           }
         }
       }
