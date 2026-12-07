@@ -11,7 +11,7 @@ enum ReminderSyncError: Error {
     case mirrorMismatch
 }
 
-struct ICloudReminderSnapshot {
+struct ICloudReminderSnapshot: Sendable {
     let rows: CompleteReminderSnapshot
     // The domain UUID is an attribute and does not identify the CloudKit record.
     let records: [String: SyncRecordIdentity]
@@ -21,14 +21,14 @@ struct ICloudReminderSnapshot {
     }
 }
 
-enum SyncRecordIdentity: Equatable {
+enum SyncRecordIdentity: Equatable, Sendable {
     case reminder(UUID)
     case tag(UUID)
 }
 
 @MainActor
 struct ICloudReminderSnapshotReader {
-    static let zoneName = "com.apple.coredata.cloudkit.zone"
+    nonisolated static let zoneName = "com.apple.coredata.cloudkit.zone"
 
     let container: CKContainer
 
@@ -88,7 +88,7 @@ struct ICloudReminderSnapshotReader {
         }
     }
 
-    static func belongs(_ id: CKRecord.ID, to zone: CKRecordZone.ID) -> Bool {
+    nonisolated static func belongs(_ id: CKRecord.ID, to zone: CKRecordZone.ID) -> Bool {
         id.zoneID.zoneName == zone.zoneName
             && (id.zoneID.ownerName == zone.ownerName
                 || id.zoneID.ownerName == CKCurrentUserDefaultName)
@@ -245,7 +245,6 @@ func validatedSyncSnapshot(reminders: [ReminderSnapshot], tags: [TagSnapshot]) t
 {
     let tagIDs = Set(tags.map(\.id))
     guard Set(reminders.map(\.id)).count == reminders.count, tagIDs.count == tags.count,
-        Set(tags.map(\.normalizedName)).count == tags.count,
         reminders.allSatisfy({ $0.tagIDs.isSubset(of: tagIDs) }),
         tags.allSatisfy({ !$0.name.isEmpty && !$0.normalizedName.isEmpty })
     else { throw ReminderSyncError.invalidRecord }

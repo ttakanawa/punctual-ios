@@ -6,29 +6,55 @@ import NotificationManagerPersistence
 import SwiftData
 import _SwiftData_CoreData
 
-@MainActor
-protocol ReminderSyncMirror: AnyObject {
-    func read(account: String) throws -> ICloudReminderSnapshot
-    func apply(from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot) throws
-    func close()
+protocol ReminderSyncMirror: AnyObject, Sendable {
+    func read(account: String) async throws -> ICloudReminderSnapshot
+    func apply(
+        from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot,
+        explicitlyDeletingTag: UUID?
+    ) async throws
+    func invalidate()
+    func close() async
 }
 
 extension ReminderSyncMirror {
-    func close() {}
+    func invalidate() {}
+    func close() async {}
 }
 
-@MainActor
-final class CoreDataReminderMirror: ReminderSyncMirror {
-    private let container: NSPersistentCloudKitContainer
+actor CoreDataReminderMirror: ReminderSyncMirror {
+    private let queue = DispatchSerialQueue(label: "org.tknw.punctual.mirror")
 
-    init(url: URL, containerIdentifier: String?) throws {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private var container: NSPersistentCloudKitContainer?
+    private var context: NSManagedObjectContext?
+    private let beforeRecordLookup: @Sendable () -> Void
+    private let access = MirrorAccess()
+
+    private init(beforeRecordLookup: @escaping @Sendable () -> Void) {
+        self.beforeRecordLookup = beforeRecordLookup
+    }
+
+    static func open(
+        url: URL, containerIdentifier: String?,
+        beforeRecordLookup: @escaping @Sendable () -> Void = {}
+    ) async throws -> CoreDataReminderMirror {
+        let mirror = CoreDataReminderMirror(beforeRecordLookup: beforeRecordLookup)
+        try await mirror.load(url: url, containerIdentifier: containerIdentifier)
+        return mirror
+    }
+
+    private func load(url: URL, containerIdentifier: String?) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard
             let model = NSManagedObjectModel.makeManagedObjectModel(
                 for: NotificationManagerSchemaV1.models
             )
         else { throw ReminderSyncError.unavailable }
 
-        container = NSPersistentCloudKitContainer(name: "PunctualMirror", managedObjectModel: model)
+        let container = NSPersistentCloudKitContainer(
+            name: "PunctualMirror", managedObjectModel: model)
         let description = NSPersistentStoreDescription(url: url)
         description.shouldAddStoreAsynchronously = false
         description.shouldMigrateStoreAutomatically = false
@@ -45,15 +71,29 @@ final class CoreDataReminderMirror: ReminderSyncMirror {
         let result = MirrorStoreLoad()
         container.loadPersistentStores { _, error in result.finish(error) }
         try result.check()
+        self.container = container
+        context = container.newBackgroundContext()
     }
 
     func read(account: String) throws -> ICloudReminderSnapshot {
-        let context = container.viewContext
+        guard let container, let context else { throw ReminderSyncError.unavailable }
+        return try context.performAndWait { [beforeRecordLookup] in
+            try Self.read(
+                account: account, container: container, context: context,
+                beforeRecordLookup: beforeRecordLookup)
+        }
+    }
+
+    private static func read(
+        account: String, container: NSPersistentCloudKitContainer,
+        context: NSManagedObjectContext, beforeRecordLookup: () -> Void
+    ) throws -> ICloudReminderSnapshot {
         context.reset()
         try context.setQueryGenerationFrom(.current)
         let contents = try MirrorRows(context: context)
         var identities: [String: SyncRecordIdentity] = [:]
         let objects = contents.reminders + contents.tags
+        beforeRecordLookup()
         let records = container.recordIDs(for: objects.map(\.objectID))
         let zone = CKRecordZone.ID(
             zoneName: ICloudReminderSnapshotReader.zoneName, ownerName: account)
@@ -71,8 +111,23 @@ final class CoreDataReminderMirror: ReminderSyncMirror {
         return ICloudReminderSnapshot(rows: contents.snapshot, records: identities)
     }
 
-    func apply(from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot) throws {
-        let context = container.viewContext
+    func apply(
+        from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot,
+        explicitlyDeletingTag: UUID? = nil
+    ) throws {
+        guard let context else { throw ReminderSyncError.unavailable }
+        try context.performAndWait {
+            try access.check()
+            try Self.apply(
+                from: before, to: after, explicitlyDeletingTag: explicitlyDeletingTag,
+                context: context, access: access)
+        }
+    }
+
+    private static func apply(
+        from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot,
+        explicitlyDeletingTag: UUID?, context: NSManagedObjectContext, access: MirrorAccess
+    ) throws {
         context.reset()
         try context.setQueryGenerationFrom(.current)
         let contents = try MirrorRows(context: context)
@@ -110,29 +165,50 @@ final class CoreDataReminderMirror: ReminderSyncMirror {
             if let object = reminders[id] { context.delete(object) }
         }
         for id in Set(previousTags.keys).subtracting(after.tags.map(\.id)) {
-            if let object = tags[id] { context.delete(object) }
+            guard let object = tags[id] else { continue }
+            let references = object.value(forKey: "reminders") as? Set<NSManagedObject> ?? []
+            if id == explicitlyDeletingTag || references.isEmpty { context.delete(object) }
         }
         if context.hasChanges {
             _ = try MirrorRows(context: context)
+            try access.check()
             try context.save()
         }
     }
 
-    func close() {
-        container.viewContext.reset()
+    nonisolated func invalidate() { access.invalidate() }
+
+    func close() async {
+        if let context { context.performAndWait { context.reset() } }
+        self.context = nil
+        guard let container else { return }
+        self.container = nil
         let coordinator = container.persistentStoreCoordinator
         for store in coordinator.persistentStores {
             try? coordinator.remove(store)
         }
     }
 
-    private func editableObject(
+    private static func editableObject(
         _ existing: NSManagedObject?, existsLocally: Bool, entity: String,
         in context: NSManagedObjectContext
     ) throws -> NSManagedObject {
         if let existing, existsLocally { return existing }
         guard existing == nil, !existsLocally else { throw ReminderSyncError.mirrorMismatch }
         return NSEntityDescription.insertNewObject(forEntityName: entity, into: context)
+    }
+}
+
+private final class MirrorAccess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+
+    func invalidate() {
+        lock.withLock { valid = false }
+    }
+
+    func check() throws {
+        guard lock.withLock({ valid }) else { throw CancellationError() }
     }
 }
 

@@ -57,6 +57,14 @@
         "ja": { "stringUnit": { "state": "translated", "value": "iCloud を確認中…" } }
       }
     },
+    "settings.icloud.disable.failed": {
+      "comment": "Shown when synchronization stopped but saving the off setting failed.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sync stopped, but an error occurred while saving the setting. Your reminders are still on this device." } },
+        "ja": { "stringUnit": { "state": "translated", "value": "同期は停止しましたが、設定の保存中にエラーが発生しました。 通知はこの端末に残っています。" } }
+      }
+    },
     "settings.icloud.resume.failed": {
       "comment": "Status when iCloud sync cannot be enabled or safely continued.",
       "extractionState": "manual",

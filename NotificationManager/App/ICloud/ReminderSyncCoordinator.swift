@@ -19,15 +19,18 @@ final class ReminderSyncCoordinator {
 
     private(set) var state: State
     private(set) var hasError = false
+    private(set) var disablePersistenceFailed = false
 
     @ObservationIgnored private let local: SwiftDataReminderRepository
+    @ObservationIgnored private let activation: ReminderSyncActivation
     @ObservationIgnored private let account: @MainActor () async throws -> String
     @ObservationIgnored private let readCloud:
         @MainActor (String) async throws -> ICloudReminderSnapshot
     @ObservationIgnored private let openMirror:
-        @MainActor (ReminderSyncSession) throws -> any ReminderSyncMirror
+        @MainActor (ReminderSyncSession) async throws -> any ReminderSyncMirror
     @ObservationIgnored private let retryImport: @MainActor () async throws -> Void
     @ObservationIgnored private var session: ReminderSyncSession?
+    @ObservationIgnored private var openingMirror: Task<any ReminderSyncMirror, Error>?
     @ObservationIgnored private var activeMirror: (any ReminderSyncMirror)?
     @ObservationIgnored private var confirmedAccount: String?
     @ObservationIgnored private var candidate: (ReminderSyncSession, any ReminderSyncMirror)?
@@ -41,19 +44,22 @@ final class ReminderSyncCoordinator {
 
     init(
         local: SwiftDataReminderRepository,
+        activation: ReminderSyncActivation,
         account: @escaping @MainActor () async throws -> String,
         readCloud: @escaping @MainActor (String) async throws -> ICloudReminderSnapshot,
-        openMirror: @escaping @MainActor (ReminderSyncSession) throws -> any ReminderSyncMirror,
+        openMirror:
+            @escaping @MainActor (ReminderSyncSession) async throws -> any ReminderSyncMirror,
         retryImport: @escaping @MainActor () async throws -> Void = {
             try await Task.sleep(for: .seconds(1))
         }
     ) throws {
         self.local = local
+        self.activation = activation
         self.account = account
         self.readCloud = readCloud
         self.openMirror = openMirror
         self.retryImport = retryImport
-        session = try local.syncSession()
+        if let saved = try local.syncSession(), activation.matches(saved) { session = saved }
         state = session == nil ? .off : .enabled
     }
 
@@ -63,14 +69,15 @@ final class ReminderSyncCoordinator {
         let identifier = "iCloud.org.tknw.punctual"
         let reader = ICloudReminderSnapshotReader(container: CKContainer(identifier: identifier))
         return try ReminderSyncCoordinator(
-            local: local, account: { try await reader.account() },
+            local: local,
+            activation: ReminderSyncActivation(directory: directory),
+            account: { try await reader.account() },
             readCloud: { try await reader.read(account: $0) },
             openMirror: { session in
                 let mirrors = directory.appendingPathComponent("PunctualMirrors", isDirectory: true)
-                try FileManager.default.createDirectory(
-                    at: mirrors, withIntermediateDirectories: true)
                 let url = mirrors.appendingPathComponent(session.mirror.uuidString + ".store")
-                return try CoreDataReminderMirror(url: url, containerIdentifier: identifier)
+                return try await CoreDataReminderMirror.open(
+                    url: url, containerIdentifier: identifier)
             }
         )
     }
@@ -78,6 +85,7 @@ final class ReminderSyncCoordinator {
     func requestEnable() async {
         guard state == .off else { return }
         hasError = false
+        disablePersistenceFailed = false
         state = .identifying
         let attempt = generation
         do {
@@ -103,16 +111,19 @@ final class ReminderSyncCoordinator {
         let attempt = generation
         do {
             try await verifyAccount(scope, attempt: attempt)
-            let (newSession, mirror) = try mirrorForResuming(account: scope)
+            let (newSession, mirror) = try await mirrorForResuming(account: scope, attempt: attempt)
             let cloud = try await readAfterSetup(account: scope, attempt: attempt)
             for retry in 0..<12 {
                 try checkCurrent(attempt)
-                if let imported = try? mirror.read(account: scope), cloud.matches(imported) {
+                let imported = try? await mirror.read(account: scope)
+                try checkCurrent(attempt)
+                if let imported, cloud.matches(imported) {
                     try await waitForEdits(attempt: attempt)
+                    let current = try await mirror.read(account: scope)
                     try await verifyAccount(scope, attempt: attempt)
-                    guard !editInProgress,
-                        cloud.matches(try mirror.read(account: scope))
+                    guard !editInProgress, cloud.matches(current)
                     else { throw ReminderSyncError.mirrorMismatch }
+                    try activation.authorize(newSession)
                     try local.commitSyncSession(newSession, replacing: cloud.rows)
                     session = newSession
                     activeMirror = mirror
@@ -133,11 +144,10 @@ final class ReminderSyncCoordinator {
 
     func disable() {
         invalidate()
-        do {
-            try local.commitSyncSession(nil)
-        } catch {
-            hasError = true
-        }
+        // Revoke the independent launch authorization even if SQLite cannot save.
+        do { try activation.revoke() } catch { disablePersistenceFailed = true }
+        do { try local.commitSyncSession(nil) } catch { disablePersistenceFailed = true }
+        if disablePersistenceFailed { hasError = true }
     }
 
     func accountDidChange() {
@@ -170,16 +180,17 @@ final class ReminderSyncCoordinator {
         do {
             try await verifyAccount(session.account, attempt: attempt)
             guard !editInProgress, self.session == session else { return }
-            let mirror = try activeOrOpen(session)
+            let mirror = try await activeOrOpen(session, attempt: attempt)
             let old = try await localRows()
             guard !editInProgress, isCurrent(attempt) else { return }
-            let imported = try mirror.read(account: session.account)
+            let imported = try await mirror.read(account: session.account)
+            try checkCurrent(attempt)
             guard imported.rows != old else { return }
             let cloud = try await readCloud(session.account)
+            try checkCurrent(attempt)
+            let current = try await mirror.read(account: session.account)
             try await verifyAccount(session.account, attempt: attempt)
-            guard !editInProgress, self.session == session,
-                cloud.matches(try mirror.read(account: session.account))
-            else { return }
+            guard !editInProgress, self.session == session, cloud.matches(current) else { return }
             try local.commitSyncSession(session, replacing: cloud.rows)
             await didImport()
         } catch ReminderSyncError.accountChanged {
@@ -190,6 +201,7 @@ final class ReminderSyncCoordinator {
     }
 
     func edit<Result: Sendable>(
+        explicitlyDeletingTag: UUID? = nil,
         _ operation: @MainActor () async throws -> Result
     ) async throws -> Result {
         while editInProgress {
@@ -232,12 +244,14 @@ final class ReminderSyncCoordinator {
             guard let old else { throw ReminderSyncError.incomplete }
             let new = try await localRows()
             try await verifyAccount(session.account, attempt: attempt)
-            let mirror = try activeOrOpen(session)
-            try mirror.apply(from: old, to: new)
+            let mirror = try await activeOrOpen(session, attempt: attempt)
+            try await verifyAccount(session.account, attempt: attempt)
+            try await mirror.apply(from: old, to: new, explicitlyDeletingTag: explicitlyDeletingTag)
+            try await verifyAccount(session.account, attempt: attempt)
             try local.commitSyncSession(session)
         } catch {
             if isCurrent(attempt) {
-                invalidate()
+                disable()
                 hasError = true
             }
         }
@@ -274,20 +288,46 @@ final class ReminderSyncCoordinator {
         return try validatedSyncSnapshot(reminders: snapshot.reminders, tags: snapshot.tags)
     }
 
-    private func activeOrOpen(_ session: ReminderSyncSession) throws -> any ReminderSyncMirror {
+    private func activeOrOpen(_ session: ReminderSyncSession, attempt: UInt64) async throws
+        -> any ReminderSyncMirror
+    {
+        try checkCurrent(attempt)
         if let activeMirror { return activeMirror }
-        let opened = try openMirror(session)
-        activeMirror = opened
+
+        let task: Task<any ReminderSyncMirror, Error>
+        if let openingMirror {
+            task = openingMirror
+        } else {
+            task = Task {
+                defer { if self.session == session { self.openingMirror = nil } }
+                let opened = try await self.openMirror(session)
+                guard self.session == session, !Task.isCancelled else {
+                    await opened.close()
+                    throw CancellationError()
+                }
+                self.activeMirror = opened
+                return opened
+            }
+            openingMirror = task
+        }
+        let opened = try await task.value
+        try checkCurrent(attempt)
         return opened
     }
 
-    private func mirrorForResuming(account: String) throws
+    private func mirrorForResuming(account: String, attempt: UInt64) async throws
         -> (ReminderSyncSession, any ReminderSyncMirror)
     {
         if let candidate, candidate.0.account == account { return candidate }
         let session = ReminderSyncSession(account: account)
-        let mirror = try openMirror(session)
+        let mirror = try await openMirror(session)
+        guard isCurrent(attempt) else {
+            await mirror.close()
+            throw CancellationError()
+        }
+        let previous = candidate?.1
         candidate = (session, mirror)
+        closeMirrors(active: nil, candidate: previous)
         return (session, mirror)
     }
 
@@ -316,14 +356,57 @@ final class ReminderSyncCoordinator {
         generation &+= 1
         refreshTask?.cancel()
         refreshRequested = false
-        activeMirror?.close()
-        candidate?.1.close()
+        openingMirror?.cancel()
+        openingMirror = nil
+        let active = activeMirror
+        let pending = candidate?.1
         activeMirror = nil
         session = nil
         confirmedAccount = nil
         candidate = nil
         state = .off
         hasError = false
+        disablePersistenceFailed = false
+        closeMirrors(active: active, candidate: pending)
+    }
+
+    private func closeMirrors(
+        active: (any ReminderSyncMirror)?, candidate: (any ReminderSyncMirror)?
+    ) {
+        active?.invalidate()
+        candidate?.invalidate()
+        Task {
+            await active?.close()
+            await candidate?.close()
+        }
+    }
+}
+
+struct ReminderSyncActivation {
+    private let file: URL
+
+    init(directory: URL) {
+        file = directory.appendingPathComponent("PunctualSyncAuthorization")
+    }
+
+    func matches(_ session: ReminderSyncSession) -> Bool {
+        (try? Data(contentsOf: file)) == contents(for: session)
+    }
+
+    func authorize(_ session: ReminderSyncSession) throws {
+        try contents(for: session).write(to: file, options: .atomic)
+    }
+
+    func revoke() throws {
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch let error as CocoaError {
+            guard [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) else { throw error }
+        }
+    }
+
+    private func contents(for session: ReminderSyncSession) -> Data {
+        Data(session.mirror.uuidString.utf8)
     }
 }
 
@@ -353,7 +436,7 @@ struct DeviceReminderRepository: ReminderRepository {
     }
 
     func deleteTag(id: UUID) async throws {
-        try await sync.edit { try await local.deleteTag(id: id) }
+        try await sync.edit(explicitlyDeletingTag: id) { try await local.deleteTag(id: id) }
     }
 
     func removeTagAssociation(

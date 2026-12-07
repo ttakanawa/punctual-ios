@@ -129,6 +129,7 @@
                 )
                 return try ReminderSyncCoordinator(
                     local: SwiftDataReminderRepository(container: container),
+                    activation: ReminderSyncActivation(directory: directory),
                     account: { "ui-test-account" },
                     readCloud: { _ in Task15ReminderMirror.empty },
                     openMirror: { _ in Task15ReminderMirror() }
@@ -170,7 +171,8 @@
         func read(account: String) throws -> ICloudReminderSnapshot { Self.empty }
 
         func apply(
-            from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot
+            from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot,
+            explicitlyDeletingTag: UUID?
         ) throws {
             throw ReminderSyncError.unavailable
         }

@@ -1,4 +1,5 @@
 import Foundation
+import NotificationManagerApplication
 import NotificationManagerDomain
 import NotificationManagerPersistence
 import SwiftData
@@ -35,6 +36,25 @@ struct LocalReminderStoreTests {
         #expect(try await migratedSnapshot(at: legacyURL).reminders.isEmpty)
         #expect(try await migratedSnapshot(at: legacyURL).tags.isEmpty)
         #expect(try legacySnapshot(at: legacyURL).reminderCount == 1)
+    }
+
+    @Test func migrationPreservesSeparateTagsWithTheSameNormalizedName() async throws {
+        let legacyURL = try temporaryLegacyURL()
+        defer { try? FileManager.default.removeItem(at: legacyURL.deletingLastPathComponent()) }
+        let work = UUID()
+        let lowerWork = UUID()
+        let first = UUID()
+        let second = UUID()
+        try writeLegacyStore(
+            at: legacyURL, reminderID: first, tagID: work, data: Data(), name: "Work")
+        try writeLegacyStore(
+            at: legacyURL, reminderID: second, tagID: lowerWork, data: Data(), name: "work")
+        let rows = try await migratedSnapshot(at: legacyURL)
+        #expect(Set(rows.tags.map(\.id)) == [work, lowerWork])
+        #expect(Set(rows.tags.map(\.name)) == ["Work", "work"])
+        #expect(rows.tags.allSatisfy { $0.normalizedName == "work" })
+        #expect(rows.reminders.first { $0.id == first }?.tagIDs == [work])
+        #expect(rows.reminders.first { $0.id == second }?.tagIDs == [lowerWork])
     }
 
     @Test func missingLegacyStoreStartsEmpty() async throws {
@@ -100,11 +120,13 @@ struct LocalReminderStoreTests {
         return context
     }
 
-    private func writeLegacyStore(at url: URL, reminderID: UUID, tagID: UUID, data: Data) throws {
+    private func writeLegacyStore(
+        at url: URL, reminderID: UUID, tagID: UUID, data: Data, name: String = "Legacy Tag"
+    ) throws {
         let context = try legacyContext(at: url)
         let date = Date(timeIntervalSince1970: 42)
         let tag = TagRecordV1(
-            id: tagID, name: "Legacy Tag", normalizedName: "legacy tag",
+            id: tagID, name: name, normalizedName: try TagNameNormalizerV1().normalize(name),
             normalizationVersion: TagLimits.normalizationVersion, createdAt: date, updatedAt: date
         )
         context.insert(tag)

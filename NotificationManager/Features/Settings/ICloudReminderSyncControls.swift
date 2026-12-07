@@ -36,7 +36,11 @@ struct ICloudReminderSyncControls: View {
             }
         }
 
-        if sync.hasError {
+        if sync.disablePersistenceFailed {
+            Text(LocalizedStringResource("settings.icloud.disable.failed", table: "Settings"))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings.icloud.disable.failed")
+        } else if sync.hasError {
             Text(LocalizedStringResource("settings.icloud.resume.failed", table: "Settings"))
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("settings.icloud.resume.failed")

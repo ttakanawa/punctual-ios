@@ -162,6 +162,7 @@ struct ReminderSyncCoordinatorTests {
 
         fixture.sync.accountDidChange()
         #expect(fixture.sync.state == .off)
+        await fixture.cloud.mirror.waitForClose()
         #expect(fixture.cloud.mirror.closed)
         #expect(try fixture.reopen().syncSession() == nil)
     }
@@ -176,6 +177,110 @@ struct ReminderSyncCoordinatorTests {
         #expect(fixture.sync.hasError)
         #expect(try fixture.reopen().syncSession() == nil)
         #expect(try await fixture.reopen().fetchCompleteSnapshot().tags.map(\.name) == ["Local"])
+    }
+
+    @Test(arguments: [false, true])
+    func failedDisableCannotRestoreTheOldSessionAfterRestart(accountChange: Bool) async throws {
+        let fixture = try SyncFixture(failSyncSave: true)
+        defer { fixture.remove() }
+        let local = try fixture.reopen()
+        _ = try await local.saveTag(tagMutation())
+        let saved = ReminderSyncSession(account: "account")
+        try local.commitSyncSession(saved)
+        try ReminderSyncActivation(directory: fixture.directory).authorize(saved)
+        let running = try fixture.makeCoordinator(local: fixture.local)
+        #expect(running.state == .enabled)
+
+        if accountChange { running.accountDidChange() } else { running.disable() }
+
+        #expect(running.state == .off)
+        #expect(running.disablePersistenceFailed)
+        #expect(try local.syncSession() == saved)
+        let restarted = try fixture.makeCoordinator(local: fixture.reopen())
+        await restarted.refresh()
+        #expect(restarted.state == .off)
+        #expect(fixture.cloud.opened.isEmpty)
+        #expect(fixture.cloud.reads == 0)
+        #expect(try await local.fetchCompleteSnapshot().tags.map(\.name) == ["Local"])
+    }
+
+    enum Invalidation: CaseIterable {
+        case disable
+        case accountChange
+        case edit
+    }
+
+    @Test(arguments: [false, true], Invalidation.allCases)
+    func lateMirrorResultsCannotReplaceDeviceData(
+        refreshing: Bool, invalidation: Invalidation
+    ) async throws {
+        let fixture = try SyncFixture()
+        defer { fixture.remove() }
+        let initial = taggedCloud()
+        fixture.cloud.snapshot = initial
+        fixture.cloud.mirror.snapshot = initial
+        if refreshing {
+            await fixture.sync.requestEnable()
+            await fixture.sync.resume()
+        } else {
+            _ = try await fixture.repository.saveTag(tagMutation(name: "Cloud"))
+            await fixture.sync.requestEnable()
+        }
+
+        let cloud = ICloudReminderSnapshot(
+            rows: CompleteReminderSnapshot(reminders: [], tags: []), records: [:])
+        fixture.cloud.snapshot = cloud
+        fixture.cloud.mirror.snapshot = cloud
+        let gate = MirrorReadGate()
+        // Stop at the final parity check, after the first comparison has succeeded.
+        fixture.cloud.mirror.beforeRead = {
+            await gate.pauseSecondRead()
+        }
+        let task = Task {
+            if refreshing { await fixture.sync.refresh() } else { await fixture.sync.resume() }
+        }
+        await gate.waitUntilPaused()
+        #expect(fixture.sync.state == (refreshing ? .enabled : .restoring))
+        var imports = 0
+        fixture.sync.didImport = { imports += 1 }
+        switch invalidation {
+        case .disable: fixture.sync.disable()
+        case .accountChange: fixture.sync.accountDidChange()
+        case .edit: _ = try await fixture.repository.saveTag(tagMutation(name: "Edited meanwhile"))
+        }
+        gate.release()
+        await task.value
+        let expectedNames = invalidation == .edit ? ["Cloud", "Edited meanwhile"] : ["Cloud"]
+        let localNames = try await fixture.local.fetchCompleteSnapshot().tags.map(\.name).sorted()
+        #expect(localNames == expectedNames)
+        #expect(imports == 0)
+        if invalidation != .edit || !refreshing {
+            #expect(fixture.sync.state == .off)
+        }
+    }
+
+    @Test func sameNormalizedNameTagsSurviveResumeAndEdits() async throws {
+        let fixture = try SyncFixture()
+        defer { fixture.remove() }
+        let date = Date(timeIntervalSince1970: 200)
+        let tags = ["Work", "work"].map {
+            TagSnapshot(
+                id: UUID(), name: $0, normalizedName: "work", createdAt: date, updatedAt: date)
+        }
+        let cloud = ICloudReminderSnapshot(
+            rows: try validatedSyncSnapshot(reminders: [], tags: tags),
+            records: ["one": .tag(tags[0].id), "two": .tag(tags[1].id)]
+        )
+        fixture.cloud.snapshot = cloud
+        fixture.cloud.mirror.snapshot = cloud
+        await fixture.sync.requestEnable()
+        await fixture.sync.resume()
+        _ = try await fixture.repository.saveTag(tagMutation(name: "Unrelated"))
+        let local = try await fixture.local.fetchCompleteSnapshot()
+        #expect(fixture.sync.state == .enabled)
+        #expect(
+            Set(local.tags.filter { $0.normalizedName == "work" }.map(\.id)) == Set(tags.map(\.id)))
+        #expect(fixture.cloud.mirror.writes == 1)
     }
 
     @Test func failedAtomicReplacementLeavesBothRowsAndEnabledMarkerUnchanged() async throws {
@@ -211,8 +316,19 @@ private struct SyncFixture {
             container: container, saveFailure: failSyncSave ? .diskFull : nil)
         let cloud = SyncCloudStub()
         self.cloud = cloud
-        sync = try ReminderSyncCoordinator(
+        sync = try Self.makeCoordinator(local: local, directory: directory, cloud: cloud)
+    }
+
+    func makeCoordinator(local: SwiftDataReminderRepository) throws -> ReminderSyncCoordinator {
+        try Self.makeCoordinator(local: local, directory: directory, cloud: cloud)
+    }
+
+    private static func makeCoordinator(
+        local: SwiftDataReminderRepository, directory: URL, cloud: SyncCloudStub
+    ) throws -> ReminderSyncCoordinator {
+        try ReminderSyncCoordinator(
             local: local,
+            activation: ReminderSyncActivation(directory: directory),
             account: {
                 if let error = cloud.accountError { throw error }
                 return cloud.account
@@ -267,13 +383,58 @@ private final class SyncMirrorStub: ReminderSyncMirror {
     var writes = 0
     private(set) var closed = false
 
-    func close() { closed = true }
+    private var closeWaiter: CheckedContinuation<Void, Never>?
 
-    func read(account: String) throws -> ICloudReminderSnapshot { snapshot }
+    func close() async {
+        closed = true
+        closeWaiter?.resume()
+        closeWaiter = nil
+    }
 
-    func apply(from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot) throws {
+    func waitForClose() async {
+        if !closed { await withCheckedContinuation { closeWaiter = $0 } }
+    }
+
+    var beforeRead: () async -> Void = {}
+
+    func read(account: String) async throws -> ICloudReminderSnapshot {
+        let result = snapshot
+        await beforeRead()
+        return result
+    }
+
+    func apply(
+        from before: CompleteReminderSnapshot, to after: CompleteReminderSnapshot,
+        explicitlyDeletingTag: UUID?
+    ) throws {
         writes += 1
         snapshot = ICloudReminderSnapshot(rows: after, records: snapshot.records)
+    }
+}
+
+@MainActor
+private final class MirrorReadGate {
+    private var reads = 0
+    private var reached: CheckedContinuation<Void, Never>?
+    private var blocked: CheckedContinuation<Void, Never>?
+
+    func pauseSecondRead() async {
+        reads += 1
+        guard reads == 2 else { return }
+        await withCheckedContinuation {
+            blocked = $0
+            reached?.resume()
+            reached = nil
+        }
+    }
+
+    func waitUntilPaused() async {
+        if blocked == nil { await withCheckedContinuation { reached = $0 } }
+    }
+
+    func release() {
+        blocked?.resume()
+        blocked = nil
     }
 }
 

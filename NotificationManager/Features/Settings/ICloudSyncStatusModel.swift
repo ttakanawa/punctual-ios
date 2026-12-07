@@ -121,7 +121,7 @@ final class ICloudSyncStatusModel {
             notificationCenter.addObserver(
                 forName: NSPersistentCloudKitContainer.eventChangedNotification,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] notification in
                 guard
                     let event = notification.userInfo?[
@@ -139,7 +139,7 @@ final class ICloudSyncStatusModel {
             notificationCenter.addObserver(
                 forName: .CKAccountChanged,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.sync?.accountDidChange()
