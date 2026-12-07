@@ -8,7 +8,7 @@ hook="$repository_root/ci_scripts/ci_post_xcodebuild.sh"
 temporary_directory=$(mktemp -d)
 fixture_root="$temporary_directory/project with spaces"
 fixture_bin="$temporary_directory/bin"
-signed_app="$temporary_directory/signed app"
+signed_app="$temporary_directory/signed archive/Punctual.app"
 notes_directory="$fixture_root/TestFlight"
 response_file="$temporary_directory/response.json"
 output_file="$temporary_directory/output.txt"
@@ -16,7 +16,7 @@ log_file="$temporary_directory/curl.log"
 expected_file="$temporary_directory/expected.txt"
 commit_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-repository_url=https://github.com/ttakanawa/notification-ios
+repository_url=https://github.com/ttakanawa/punctual-ios
 
 trap 'rm -rf "$temporary_directory"' EXIT HUP INT TERM
 
@@ -126,7 +126,7 @@ expect_notes "successful archive from another working directory" 12
 # a specific timeout duration.
 request_arguments=$(cat "$log_file")
 case "$request_arguments" in
-    *"https://api.github.com/repos/ttakanawa/notification-ios/commits/$commit_sha/pulls"*) ;;
+    *"https://api.github.com/repos/ttakanawa/punctual-ios/commits/$commit_sha/pulls"*) ;;
     *) fail_test "request did not use the exact build commit" ;;
 esac
 case "$request_arguments" in
@@ -191,7 +191,7 @@ for response in '[]' '{}' 'null' '"not an array"' '[true,1]' '{"message":"API ra
 done
 
 for invalid_url in \
-    https://example.com/ttakanawa/notification-ios/pull/1 \
+    https://example.com/ttakanawa/punctual-ios/pull/1 \
     https://github.com/another/repository/pull/1 \
     "$repository_url/pull/not-a-number" \
     "$repository_url/pull/1/extra"; do
