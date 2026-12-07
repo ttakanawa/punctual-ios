@@ -459,7 +459,7 @@ struct AppLifecycleReconcileTests {
     }
 
     @MainActor
-    @Test func remoteChangeStalesEligibilityWithoutWaitingForTheMainActor() {
+    @Test func remoteChangeStalesEligibilityWithoutWaitingForTheMainActor() async {
         let center = NotificationCenter()
         let names = AppLifecycleNotificationNames(
             significantTimeChanged: Notification.Name("test.immediate-significant-time"),
@@ -483,13 +483,20 @@ struct AppLifecycleReconcileTests {
         coordinator.startObservingSystemChanges()
 
         let posted = DispatchSemaphore(value: 0)
+        let beginPosting = DispatchSemaphore(value: 0)
         let name = names.modelImported
-        DispatchQueue.global().async {
-            center.post(name: name, object: nil)
-            posted.signal()
+        await withCheckedContinuation { ready in
+            Thread.detachNewThread {
+                ready.resume()
+                beginPosting.wait()
+                center.post(name: name, object: nil)
+                posted.signal()
+            }
         }
-
-        #expect(posted.wait(timeout: .now() + 2) == .success)
+        beginPosting.signal()
+        withExtendedLifetime(coordinator) {
+            #expect(posted.wait(timeout: .now() + 10) == .success)
+        }
         #expect(index.snapshot().isStale)
         coordinator.stopObservingSystemChanges()
     }
