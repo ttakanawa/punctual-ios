@@ -124,6 +124,12 @@ for configuration_id in $app_ids $widget_ids; do
     expect_failure "missing marketing version in $configuration_id" "$marketing_diagnostic"
 done
 
+for configuration_id in $app_ids; do
+    reset_project
+    mutate_setting "$configuration_id" PRODUCT_NAME '"$(TARGET_NAME)"'
+    expect_failure "legacy app product name in $configuration_id" "app must build Punctual.app"
+done
+
 reset_project
 mutate_setting "$widget_release_id" MARKETING_VERSION "$mismatched_marketing_version"
 expect_failure "Widget marketing version differs from app" "$marketing_diagnostic"
