@@ -30,6 +30,8 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.alarmkit-trial")
                 }
             }
+
+            appVersionSection
         }
         .formStyle(.grouped)
         .navigationTitle(
@@ -191,6 +193,31 @@ struct SettingsView: View {
         }
         .background {
             AccessibilityIdentifierContainer(identifier: "settings.icloud.section")
+        }
+    }
+
+    @ViewBuilder
+    private var appVersionSection: some View {
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+            as? String,
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        {
+            Section {
+                Text(
+                    LocalizedStringResource(
+                        "settings.app-version",
+                        defaultValue: "Version \(version) (\(build))",
+                        table: "Settings"
+                    )
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("settings.app-version")
+            }
         }
     }
 

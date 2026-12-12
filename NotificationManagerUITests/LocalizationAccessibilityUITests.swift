@@ -30,6 +30,29 @@ final class LocalizationAccessibilityUITests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsShowsVersionAndBuildInEnglishAndJapanese() {
+        for (language, locale, title) in [("en", "en_US", "Version"), ("ja", "ja_JP", "バージョン")] {
+            let app = launch(
+                scenario: "settings",
+                extraArguments: ["-AppleLanguages", "(\(language))", "-AppleLocale", locale]
+            )
+            defer { app.terminate() }
+
+            let version = app.staticTexts["settings.app-version"]
+            scrollToHittable(version, in: app)
+            let versionAndBuild = #"[0-9]+(?:\.[0-9]+)* \([0-9]+(?:\.[0-9]+)*\)"#
+            XCTAssertNotNil(
+                version.label.range(
+                    of: "^\(title) \(versionAndBuild)$", options: .regularExpression))
+
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "settings-version-\(language)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+    }
+
+    @MainActor
     func testJapaneseRecoveryUsesBundledRecoveryAndCommonTranslations() {
         let app = launch(
             scenario: "data-unavailable",

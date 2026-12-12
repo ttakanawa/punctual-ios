@@ -619,6 +619,14 @@
         }
       }
     },
+    "settings.app-version": {
+      "comment": "Installed app version in Settings. The %1$@ placeholder is the version string and %2$@ is the build number string.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Version %1$@ (%2$@)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "バージョン %1$@ (%2$@)" } }
+      }
+    },
     "settings.app-icon": {
       "comment": "User-facing text for the semantic key settings.app-icon.",
       "extractionState": "manual",
